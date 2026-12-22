@@ -6,6 +6,12 @@ window.GEOTAG_CONFIG = {
   // Ganti berkas logo.png dengan logo perusahaan (PNG, latar transparan lebih baik).
   logo: 'logo.png',
 
+  // Sumber alamat di .apk: 'google' (lewat Android, tanpa kunci) atau 'osm'.
+  // Dengan 'google' peta tidak ditampilkan, karena Google melarang alamatnya dipasang bersama peta lain:
+  // https://cloud.google.com/maps-platform/terms/maps-service-terms (bagian Android Geocoder)
+  // Versi web selalu memakai OpenStreetMap dengan peta.
+  appAddressSource: 'google',
+
   // Layanan alamat (OpenStreetMap Nominatim). Batasnya 1 permintaan per detik
   // untuk SELURUH pemakai aplikasi. Aturan: https://operations.osmfoundation.org/policies/nominatim/
   // Isi false untuk mematikan pencarian alamat.

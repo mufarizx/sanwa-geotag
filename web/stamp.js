@@ -77,6 +77,8 @@
       add('Menunggu lokasi', 2.75, 400, 1);
     }
     add(formatTime(info.time), 2.75, 400, 2);
+    // Sumber alamat wajib disebut bila tidak ada peta yang memuatnya.
+    if (info.place && info.place.credit) add(info.place.credit, 2.4, 400, 1);
 
     const textH = rows.reduce((n, r) => n + r.h, 0);
     const panelH = Math.max(textH + pad * 2, map);

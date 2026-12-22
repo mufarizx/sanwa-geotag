@@ -1,10 +1,10 @@
 # Sanwa GeoTag
 
-Kamera yang menempelkan logo, alamat, koordinat, waktu, dan peta lokasi pada foto. Tanpa login. Foto tidak diunggah ke mana pun.
+Kamera yang menempelkan logo, alamat, koordinat, dan waktu pada foto. Versi web juga menampilkan peta lokasi. Tanpa login. Foto tidak diunggah ke mana pun.
 
 ## Memasang di Android
 
-1. Unduh [`rilis/sanwa-geotag-1.2.apk`](rilis/sanwa-geotag-1.2.apk) ke ponsel (Android 8.0 ke atas).
+1. Unduh [`rilis/sanwa-geotag-1.3.apk`](rilis/sanwa-geotag-1.3.apk) ke ponsel (Android 8.0 ke atas).
 2. Buka berkasnya, lalu izinkan pemasangan dari sumber ini bila diminta.
 3. Buka aplikasi, izinkan kamera serta lokasi, dan pilih lokasi "Akurat" (Precise). Setiap foto langsung tersimpan di Galeri, album "Sanwa GeoTag".
 
@@ -12,7 +12,7 @@ Berkas .apk tidak bisa dipasang di iPhone. Untuk iPhone, unggah isi folder `web/
 
 ## Mengaktifkan citra satelit
 
-Selama kunci belum diisi, foto memakai peta jalan OpenStreetMap. Untuk citra satelit Esri:
+Peta tampil di versi web, dan di .apk hanya bila `appAddressSource` di `web/config.js` diisi `osm`. Selama kunci belum diisi, petanya peta jalan OpenStreetMap. Untuk citra satelit Esri:
 
 1. Buat akun [ArcGIS Location Platform](https://location.arcgis.com/) dan buat kunci API dengan izin basemap.
 2. Isi `satelliteKey` di `web/config.js`.
@@ -41,7 +41,8 @@ Untuk menandatangani, taruh `keystore.properties` dan `sanwa-geotag.jks` di fold
 
 ## Batasan
 
-- Alamat dan peta berasal dari OpenStreetMap. Layanan alamatnya dibatasi 1 permintaan per detik untuk seluruh pemakai, dan aksesnya bisa dicabut sewaktu-waktu. Baca aturan [alamat](https://operations.osmfoundation.org/policies/nominatim/) dan [peta](https://operations.osmfoundation.org/policies/tiles/).
+- Alamat di .apk berasal dari Google lewat Android. Bila gagal, dipakai alamat OpenStreetMap. Sumbernya ditulis di foto.
+- Alamat dan peta di versi web berasal dari OpenStreetMap. Layanan alamatnya dibatasi 1 permintaan per detik untuk seluruh pemakai, dan aksesnya bisa dicabut sewaktu-waktu. Baca aturan [alamat](https://operations.osmfoundation.org/policies/nominatim/) dan [peta](https://operations.osmfoundation.org/policies/tiles/).
 - Titik lokasi di .apk berasal dari layanan lokasi Google di ponsel. Foto menunggu akurasi 20 m paling lama 8 detik; bila belum tercapai, akurasinya ditulis di foto.
 - Alamat dari Google tidak boleh dipasang bersama peta selain Google ([aturan](https://cloud.google.com/maps-platform/terms/maps-service-terms)).
 - Arah kamera di peta mengikuti kompas ponsel dan bisa meleset di dekat logam. Foto lewat tombol "Kamera ponsel" tidak memuat arah.

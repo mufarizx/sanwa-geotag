@@ -3,12 +3,14 @@
   const cfg = window.GEOTAG_CONFIG, inApp = !!window.GeotagAndroid;
   // Aturan OpenStreetMap: situs web wajib mengirim Referer, aplikasi Android tidak boleh (dikenali lewat User-Agent).
   const REFERRER = inApp ? 'no-referrer' : 'strict-origin-when-cross-origin';
+  const useGoogle = inApp && cfg.appAddressSource === 'google';
+  const showMap = !useGoogle && !!(cfg.tileUrl || cfg.satelliteKey);
   const MOVED = 30;            // meter: di atas ini alamat dan peta di pratinjau dicari ulang
   const MOVED_PHOTO = 10;      // meter: batas yang lebih ketat saat foto diambil
   const GOOD_ACCURACY = 20;    // meter: foto menunggu sampai akurasi ini tercapai, paling lama WAIT_ACCURACY
   const WAIT_ACCURACY = 8000;
   const MIN_INTERVAL = 20000;  // jeda minimal pencarian otomatis, sesuai aturan OpenStreetMap
-  const CACHE_KEY = 'geotag-alamat-2';
+  const CACHE_KEY = 'geotag-alamat-3';
 
   const state = { position: null, place: null, placeNote: '', map: null, at: null, error: '' };
   let watchId = null, lastLookup = 0, running = null, onChange = () => {};
@@ -21,7 +23,31 @@
   function readCache() { try { return JSON.parse(localStorage.getItem(CACHE_KEY)) || []; } catch { return []; } }
   function writeCache(list) { try { localStorage.setItem(CACHE_KEY, JSON.stringify(list.slice(-50))); } catch { /* penyimpanan penuh atau diblokir */ } }
 
+  // Alamat Google lewat Geocoder Android. Hasilnya tidak disimpan untuk dipakai ulang, sesuai aturan Google.
+  const waitingAddress = new Map();
+  let addressId = 0;
+  window.geotagAddress = (id, result) => { const done = waitingAddress.get(id); waitingAddress.delete(id); if (done) done(result); };
+
+  async function fetchGooglePlace(pos) {
+    const id = ++addressId;
+    const a = await new Promise(done => {
+      waitingAddress.set(id, done);
+      setTimeout(() => window.geotagAddress(id, null), 8000);
+      window.GeotagAndroid.findAddress(id, pos.lat, pos.lon);
+    });
+    if (!a || !a.line) throw new Error('Geocoder tidak memberi alamat');
+    // Google kadang mengawali alamat dengan Plus Code, misalnya "GJF5+8Q Sawangan".
+    const address = a.line.replace(/^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3},?\s*/, '');
+    const title = [...new Set([a.locality || a.subAdminArea, a.adminArea, a.country].filter(Boolean))].join(', ') || address;
+    return { title, address, country: (a.countryCode || '').toLowerCase(), credit: 'Google Maps' };
+  }
+
   async function fetchPlace(pos) {
+    if (useGoogle) {
+      try { return await fetchGooglePlace(pos); }
+      catch (e) { console.warn(e.message); }   // misalnya ponsel tanpa layanan Google: pakai OpenStreetMap di bawah
+    }
+    if (!cfg.addressUrl) return null;
     const cached = readCache().find(c => distance(c, pos) < 8);
     if (cached) return cached.place;
     const url = `${cfg.addressUrl}?format=jsonv2&zoom=18&addressdetails=1&accept-language=id&lat=${pos.lat.toFixed(6)}&lon=${pos.lon.toFixed(6)}`;
@@ -34,7 +60,7 @@
     const area = a.district ? 'Kecamatan ' + a.district.replace(/^Kec(amatan|\.)?\s+/i, '')
       : a.town || a.village || a.suburb || a.city || a.county || a.regency;
     const title = [...new Set([area, a.state || a.city, a.country].filter(Boolean))].join(', ') || data.display_name;
-    const place = { title, address: data.display_name, country: a.country_code || '' };
+    const place = { title, address: data.display_name, country: a.country_code || '', credit: showMap ? '' : cfg.mapCredit };
     writeCache([...readCache(), { lat: pos.lat, lon: pos.lon, place }]);
     return place;
   }
@@ -112,8 +138,8 @@
     lastLookup = Date.now();
     running = (async () => {
       const [place, map] = await Promise.allSettled([
-        cfg.addressUrl ? fetchPlace(pos) : null,
-        cfg.tileUrl || cfg.satelliteKey ? fetchMap(pos) : null
+        fetchPlace(pos),
+        showMap ? fetchMap(pos) : null
       ]);
       state.place = place.value || null;
       state.placeNote = state.place ? '' : place.status === 'rejected' ? 'Alamat gagal dimuat, periksa internet' : 'Alamat tidak ditemukan';
@@ -154,7 +180,7 @@
   };
 
   window.GeoLocation = {
-    state,
+    state, showMap, useGoogle,
     startCompass,
     // Derajat dari utara, atau null bila ponsel tidak punya kompas.
     heading() {

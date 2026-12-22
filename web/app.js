@@ -125,7 +125,7 @@
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     photoUrl = URL.createObjectURL(file);
     $('result').src = photoUrl;
-    const missing = [!info.place && 'alamat', !info.map && 'peta'].filter(Boolean);
+    const missing = [!info.place && 'alamat', geo.showMap && !info.map && 'peta'].filter(Boolean);
     reviewNote = missing.length ? `Foto tanpa ${missing.join(' dan ')}, koordinat tetap tercatat.` : '';
     $('review-status').textContent = android ? 'Menyimpan ke Galeri' : reviewNote || 'Foto siap';
     const canShare = !!android || !!(navigator.canShare && navigator.canShare({ files: [file] }));
@@ -214,6 +214,9 @@
     if (geo.state.error && !geo.state.position) geo.start(refresh);
     if (!busy) startCamera();
   });
+
+  if (!geo.showMap) $('start-info').textContent = 'Foto yang Anda ambil akan memuat koordinat, alamat, dan waktu.';
+  if (geo.useGoogle) $('start-privacy').textContent = 'Foto tidak diunggah. Koordinat dikirim ke Google untuk mencari alamat, atau ke OpenStreetMap bila Google tidak tersedia.';
 
   const img = new Image();
   img.onload = () => { logo = img; refresh(); };

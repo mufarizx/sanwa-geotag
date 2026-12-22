@@ -12,6 +12,8 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.location.Address;
+import android.location.Geocoder;
 import android.location.Location;
 import android.net.Uri;
 import android.os.Build;
@@ -50,6 +52,9 @@ import com.google.android.gms.location.LocationResult;
 import com.google.android.gms.location.LocationServices;
 import com.google.android.gms.location.LocationSettingsRequest;
 import com.google.android.gms.location.Priority;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -298,6 +303,60 @@ public class MainActivity extends Activity {
         });
     }
 
+    @SuppressWarnings("deprecation") // versi tanpa listener hanya dipakai sebelum Android 13
+    private void findAddress(int id, double lat, double lon) {
+        if (!Geocoder.isPresent()) {
+            sendAddress(id, null);
+            return;
+        }
+        Geocoder geocoder = new Geocoder(this, new Locale("id", "ID"));
+        if (Build.VERSION.SDK_INT >= 33) {
+            geocoder.getFromLocation(lat, lon, 1, new Geocoder.GeocodeListener() {
+                @Override
+                public void onGeocode(List<Address> found) {
+                    sendAddress(id, found);
+                }
+
+                @Override
+                public void onError(String message) {
+                    Log.w(TAG, "Alamat Google gagal: " + message);
+                    sendAddress(id, null);
+                }
+            });
+            return;
+        }
+        new Thread(() -> {
+            List<Address> found = null;
+            try {
+                found = geocoder.getFromLocation(lat, lon, 1);
+            } catch (IOException e) {
+                Log.w(TAG, "Alamat Google gagal", e);
+            }
+            sendAddress(id, found);
+        }).start();
+    }
+
+    private void sendAddress(int id, List<Address> found) {
+        String json = "null";
+        if (found != null && !found.isEmpty()) {
+            Address a = found.get(0);
+            try {
+                json = new JSONObject()
+                        .put("line", a.getAddressLine(0))
+                        .put("locality", a.getLocality())
+                        .put("subAdminArea", a.getSubAdminArea())
+                        .put("adminArea", a.getAdminArea())
+                        .put("country", a.getCountryName())
+                        .put("countryCode", a.getCountryCode())
+                        .toString();
+            } catch (JSONException e) {
+                Log.e(TAG, "Alamat tidak bisa dibaca", e);
+            }
+        }
+        String script = "window.geotagAddress(" + id + "," + json + ")";
+        runOnUiThread(() -> web.evaluateJavascript(script, null));
+    }
+
     private void locationFailed(String reason) {
         web.evaluateJavascript("window.geotagLocationFailed('" + reason + "')", null);
     }
@@ -373,6 +432,12 @@ public class MainActivity extends Activity {
             if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(MainActivity.this) != ConnectionResult.SUCCESS) return false;
             runOnUiThread(MainActivity.this::startLocation);
             return true;
+        }
+
+        /** Hasilnya dikirim ke window.geotagAddress. */
+        @JavascriptInterface
+        public void findAddress(int id, double lat, double lon) {
+            MainActivity.this.findAddress(id, lat, lon);
         }
 
         /** -1 bila ponsel tidak punya kompas. */
