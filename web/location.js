@@ -3,7 +3,10 @@
   const cfg = window.GEOTAG_CONFIG, inApp = !!window.GeotagAndroid;
   // Aturan OpenStreetMap: situs web wajib mengirim Referer, aplikasi Android tidak boleh (dikenali lewat User-Agent).
   const REFERRER = inApp ? 'no-referrer' : 'strict-origin-when-cross-origin';
-  const MOVED = 30;            // meter: di atas ini alamat dan peta dicari ulang
+  const MOVED = 30;            // meter: di atas ini alamat dan peta di pratinjau dicari ulang
+  const MOVED_PHOTO = 10;      // meter: batas yang lebih ketat saat foto diambil
+  const GOOD_ACCURACY = 20;    // meter: foto menunggu sampai akurasi ini tercapai, paling lama WAIT_ACCURACY
+  const WAIT_ACCURACY = 8000;
   const MIN_INTERVAL = 20000;  // jeda minimal pencarian otomatis, sesuai aturan OpenStreetMap
   const CACHE_KEY = 'geotag-alamat-2';
 
@@ -19,7 +22,7 @@
   function writeCache(list) { try { localStorage.setItem(CACHE_KEY, JSON.stringify(list.slice(-50))); } catch { /* penyimpanan penuh atau diblokir */ } }
 
   async function fetchPlace(pos) {
-    const cached = readCache().find(c => distance(c, pos) < 15);
+    const cached = readCache().find(c => distance(c, pos) < 8);
     if (cached) return cached.place;
     const url = `${cfg.addressUrl}?format=jsonv2&zoom=18&addressdetails=1&accept-language=id&lat=${pos.lat.toFixed(6)}&lon=${pos.lon.toFixed(6)}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(8000), referrerPolicy: REFERRER });
@@ -123,17 +126,32 @@
     return running;
   }
 
-  const outdated = () => !state.at || !state.complete || distance(state.at, state.position) > MOVED;
+  const outdated = limit => !state.at || !state.complete || distance(state.at, state.position) > limit;
 
-  function accept(p) {
-    state.position = { lat: p.coords.latitude, lon: p.coords.longitude, accuracy: p.coords.accuracy, time: p.timestamp };
+  const fromBrowser = p => accept({ lat: p.coords.latitude, lon: p.coords.longitude, accuracy: p.coords.accuracy, time: p.timestamp });
+
+  function accept(next) {
+    const now = state.position;
     state.error = '';
-    if (outdated() && Date.now() - lastLookup > MIN_INTERVAL) {
+    // Titik yang jauh lebih kasar tidak menggantikan titik bagus yang masih baru.
+    if (now && next.time - now.time < 10000 && next.accuracy > now.accuracy * 1.5 && distance(now, next) < next.accuracy) return onChange();
+    state.position = next;
+    if (outdated(MOVED) && Date.now() - lastLookup > MIN_INTERVAL) {
       if (!state.at) state.placeNote = 'Mencari alamat';
       lookup();
     }
     onChange();
   }
+
+  // Dipanggil oleh kode Android.
+  window.geotagLocation = (lat, lon, accuracy, age) => accept({ lat, lon, accuracy, time: Date.now() - age });
+  window.geotagLocationFailed = reason => {
+    if (reason === 'unavailable') { window.GeoLocation.useBrowser = true; return window.GeoLocation.start(onChange); }
+    state.error = reason === 'approximate'
+      ? 'Lokasi akurat belum diizinkan. Di Pengaturan ponsel, bagian Aplikasi, Sanwa GeoTag, Izin, Lokasi, nyalakan "Gunakan lokasi akurat".'
+      : 'Izin lokasi ditolak. Izinkan lokasi di Pengaturan ponsel, bagian Aplikasi, lalu kembali ke sini.';
+    onChange();
+  };
 
   window.GeoLocation = {
     state,
@@ -145,25 +163,28 @@
     },
     start(callback) {
       onChange = callback;
+      if (inApp && !this.useBrowser && window.GeotagAndroid.startLocation()) return;
       if (watchId !== null) navigator.geolocation.clearWatch(watchId);
       if (!navigator.geolocation) { state.error = 'Ponsel ini tidak mendukung lokasi.'; return onChange(); }
-      watchId = navigator.geolocation.watchPosition(accept, err => {
+      watchId = navigator.geolocation.watchPosition(fromBrowser, err => {
         state.error = err.code === 1
           ? inApp
             ? 'Izin lokasi ditolak. Izinkan lokasi di Pengaturan ponsel, bagian Aplikasi, lalu kembali ke sini.'
             : 'Izin lokasi ditolak. Buka pengaturan situs di browser, izinkan lokasi, lalu muat ulang.'
           : 'Lokasi belum didapat. Nyalakan GPS atau pindah ke tempat terbuka.';
         onChange();
-      }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+      }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
     },
     // Dipanggil saat foto diambil: segarkan posisi yang lama, lalu tunggu alamat dan peta untuk posisi itu.
     async prepare() {
-      if (Date.now() - state.position.time > 30000) {
-        await new Promise(done => navigator.geolocation.getCurrentPosition(p => { accept(p); done(); }, done,
+      const deadline = Date.now() + WAIT_ACCURACY;
+      while (state.position.accuracy > GOOD_ACCURACY && Date.now() < deadline) await new Promise(ok => setTimeout(ok, 250));
+      if (!inApp && Date.now() - state.position.time > 30000) {
+        await new Promise(done => navigator.geolocation.getCurrentPosition(p => { fromBrowser(p); done(); }, done,
           { enableHighAccuracy: true, maximumAge: 10000, timeout: 6000 }));
       }
       if (running) await running;
-      if (outdated()) await lookup();
+      if (outdated(MOVED_PHOTO)) await lookup();
       const moved = distance(state.at, state.position) > MOVED;
       return {
         position: state.position,

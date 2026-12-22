@@ -70,7 +70,7 @@
     }
     if (p) {
       add(`Lat ${p.lat.toFixed(6)}° Long ${p.lon.toFixed(6)}°`, 2.75, 400, 1);
-      if (p.accuracy > 50) add(`Akurasi lokasi ±${Math.round(p.accuracy)} m`, 2.75, 400, 1);
+      if (p.accuracy > 20) add(`Akurasi lokasi ±${Math.round(p.accuracy)} m`, 2.75, 400, 1);
       const fix = new Date(p.time);
       if (info.time - p.time > 60000) add(`Posisi terakhir pukul ${two(fix.getHours())}:${two(fix.getMinutes())}`, 2.75, 400, 1);
     } else {

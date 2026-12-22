@@ -6,15 +6,19 @@ import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.location.Location;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
@@ -36,12 +40,24 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import com.google.android.gms.common.ConnectionResult;
+import com.google.android.gms.common.GoogleApiAvailability;
+import com.google.android.gms.common.api.ResolvableApiException;
+import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.LocationCallback;
+import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationResult;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.LocationSettingsRequest;
+import com.google.android.gms.location.Priority;
+
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /** Menampilkan halaman dari folder web/ dan memberinya kamera, lokasi, Galeri, dan tombol bagikan. */
 public class MainActivity extends Activity {
@@ -51,6 +67,7 @@ public class MainActivity extends Activity {
     private static final String ALBUM = "Sanwa GeoTag";
     private static final int REQUEST_PERMISSIONS = 1;
     private static final int REQUEST_PHOTO = 2;
+    private static final int REQUEST_SETTINGS = 3;
 
     private WebView web;
     private final List<Runnable> waiting = new ArrayList<>();
@@ -60,11 +77,16 @@ public class MainActivity extends Activity {
     private Uri savedUri;
     private SensorManager sensors;
     private volatile float heading = -1;
+    private FusedLocationProviderClient fused;
+    private boolean wantsLocation;
+    private boolean receivingLocation;
+    private boolean askedSettings;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        fused = LocationServices.getFusedLocationProviderClient(this);
         web = new WebView(this);
         web.setBackgroundColor(getColor(R.color.background));
         FrameLayout root = new FrameLayout(this);
@@ -97,12 +119,15 @@ public class MainActivity extends Activity {
         sensors = getSystemService(SensorManager.class);
         Sensor rotation = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         if (rotation != null) sensors.registerListener(compass, rotation, SensorManager.SENSOR_DELAY_UI);
+        if (wantsLocation && has(Manifest.permission.ACCESS_FINE_LOCATION)) receiveLocation();
     }
 
     @Override
     protected void onPause() {
         sensors.unregisterListener(compass);
         heading = -1;
+        if (receivingLocation) fused.removeLocationUpdates(locations);
+        receivingLocation = false;
         super.onPause();
     }
 
@@ -192,7 +217,7 @@ public class MainActivity extends Activity {
     private void withPermissions(Runnable next) {
         List<String> missing = new ArrayList<>();
         if (!has(Manifest.permission.CAMERA)) missing.add(Manifest.permission.CAMERA);
-        if (!hasLocation()) {
+        if (!has(Manifest.permission.ACCESS_FINE_LOCATION)) {
             missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
             missing.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         }
@@ -212,6 +237,69 @@ public class MainActivity extends Activity {
         List<Runnable> ready = new ArrayList<>(waiting);
         waiting.clear();
         for (Runnable r : ready) r.run();
+    }
+
+    // ---------- lokasi ----------
+
+    // Layanan lokasi Google, sumber titik yang sama dengan yang dipakai Google Maps di ponsel ini.
+    private final LocationRequest locationRequest = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000)
+            .setMinUpdateIntervalMillis(500)
+            .setWaitForAccurateLocation(true)
+            .build();
+
+    private final LocationCallback locations = new LocationCallback() {
+        @Override
+        public void onLocationResult(LocationResult result) {
+            Location l = result.getLastLocation();
+            if (l == null || !l.hasAccuracy()) return;
+            long age = (SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos()) / 1_000_000;
+            web.evaluateJavascript(String.format(Locale.US, "window.geotagLocation(%.7f,%.7f,%.1f,%d)",
+                    l.getLatitude(), l.getLongitude(), l.getAccuracy(), Math.max(0, age)), null);
+        }
+    };
+
+    private void startLocation() {
+        withPermissions(() -> {
+            if (!has(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                // Lokasi perkiraan bisa meleset beberapa kilometer, jadi tidak dipakai.
+                locationFailed(hasLocation() ? "approximate" : "denied");
+                return;
+            }
+            wantsLocation = true;
+            receiveLocation();
+            askForAccurateSettings();
+        });
+    }
+
+    @SuppressWarnings("MissingPermission") // pemanggil sudah memeriksa izin
+    private void receiveLocation() {
+        if (receivingLocation) return;
+        receivingLocation = true;
+        fused.requestLocationUpdates(locationRequest, locations, Looper.getMainLooper()).addOnFailureListener(this, e -> {
+            Log.e(TAG, "Layanan lokasi Google gagal", e);
+            receivingLocation = false;
+            wantsLocation = false;
+            locationFailed("unavailable");
+        });
+    }
+
+    /** Menawarkan dialog Android untuk menyalakan lokasi dan "Akurasi Lokasi" bila mati. Sekali saja per pembukaan aplikasi. */
+    private void askForAccurateSettings() {
+        if (askedSettings) return;
+        askedSettings = true;
+        LocationSettingsRequest settings = new LocationSettingsRequest.Builder().addLocationRequest(locationRequest).setAlwaysShow(true).build();
+        LocationServices.getSettingsClient(this).checkLocationSettings(settings).addOnFailureListener(this, e -> {
+            if (!(e instanceof ResolvableApiException)) return;
+            try {
+                ((ResolvableApiException) e).startResolutionForResult(this, REQUEST_SETTINGS);
+            } catch (IntentSender.SendIntentException ignored) {
+                Log.w(TAG, "Dialog pengaturan lokasi tidak bisa dibuka");
+            }
+        });
+    }
+
+    private void locationFailed(String reason) {
+        web.evaluateJavascript("window.geotagLocationFailed('" + reason + "')", null);
     }
 
     private class Permissions extends WebChromeClient {
@@ -279,6 +367,14 @@ public class MainActivity extends Activity {
     // ---------- simpan dan bagikan ----------
 
     private class Bridge {
+        /** false bila ponsel tidak punya layanan Google; halaman lalu memakai lokasi dari WebView. */
+        @JavascriptInterface
+        public boolean startLocation() {
+            if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(MainActivity.this) != ConnectionResult.SUCCESS) return false;
+            runOnUiThread(MainActivity.this::startLocation);
+            return true;
+        }
+
         /** -1 bila ponsel tidak punya kompas. */
         @JavascriptInterface
         public float heading() {

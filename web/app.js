@@ -71,11 +71,11 @@
     $('btn-native').disabled = busy || !ready;
     $('btn-flip').disabled = busy;
     if (Date.now() < noticeUntil) return;
-    if (busy) setStatus('Memproses foto');
+    if (busy) setStatus(ready && s.position.accuracy > 20 ? `Menunggu lokasi lebih akurat (±${Math.round(s.position.accuracy)} m). Jangan berpindah dulu.` : 'Memproses foto');
     else if (s.error && !ready) setStatus(s.error, true);
     else if (!ready) setStatus('Mencari lokasi');
-    else if (s.position.accuracy > 50) setStatus(`Akurasi ±${Math.round(s.position.accuracy)} m. Tunggu sebentar agar lebih tepat.`);
-    else setStatus('Lokasi siap');
+    else if (s.position.accuracy > 20) setStatus(`Akurasi ±${Math.round(s.position.accuracy)} m. Tunggu sebentar agar lebih tepat.`);
+    else setStatus(`Lokasi siap, akurasi ±${Math.round(s.position.accuracy)} m`);
   }
 
   // ---------- foto ----------
