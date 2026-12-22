@@ -5,7 +5,7 @@
   const REFERRER = inApp ? 'no-referrer' : 'strict-origin-when-cross-origin';
   const MOVED = 30;            // meter: di atas ini alamat dan peta dicari ulang
   const MIN_INTERVAL = 20000;  // jeda minimal pencarian otomatis, sesuai aturan OpenStreetMap
-  const CACHE_KEY = 'geotag-alamat';
+  const CACHE_KEY = 'geotag-alamat-2';
 
   const state = { position: null, place: null, placeNote: '', map: null, at: null, error: '' };
   let watchId = null, lastLookup = 0, running = null, onChange = () => {};
@@ -27,12 +27,11 @@
     const data = await res.json();
     if (data.error || !data.display_name) return null;
     const a = data.address || {};
-    const road = [a.road, a.house_number && 'No. ' + a.house_number].filter(Boolean).join(' ');
-    const title = data.name || road || a.neighbourhood || a.village || a.suburb || data.display_name.split(',')[0];
-    // Judul tidak diulang di baris alamat.
-    const parts = data.display_name.split(', ');
-    if (parts[0] === title) parts.shift();
-    const place = { title, address: parts.join(', ') };
+    // Judul: kecamatan bila OpenStreetMap mencatatnya, kalau tidak wilayah terkecil yang ada.
+    const area = a.district ? 'Kecamatan ' + a.district.replace(/^Kec(amatan|\.)?\s+/i, '')
+      : a.town || a.village || a.suburb || a.city || a.county || a.regency;
+    const title = [...new Set([area, a.state || a.city, a.country].filter(Boolean))].join(', ') || data.display_name;
+    const place = { title, address: data.display_name, country: a.country_code || '' };
     writeCache([...readCache(), { lat: pos.lat, lon: pos.lon, place }]);
     return place;
   }
@@ -49,20 +48,59 @@
     });
   }
 
-  async function fetchMap(pos) {
-    const size = 400, z = cfg.mapZoom, n = 2 ** z, rad = pos.lat * Math.PI / 180;
-    const px = (pos.lon + 180) / 360 * n * 256 - size / 2;
-    const py = (1 - Math.asinh(Math.tan(rad)) / Math.PI) / 2 * n * 256 - size / 2;
+  // Satu cuplikan persegi dengan posisi tepat di tengah. zoom lebih kecil digambar diperbesar, jadi luas areanya tetap.
+  async function drawTiles(pos, template, zoom) {
+    const size = 400, scale = 2 ** (cfg.mapZoom - zoom), tile = 256 * scale, n = 2 ** zoom, rad = pos.lat * Math.PI / 180;
+    const px = (pos.lon + 180) / 360 * n * tile - size / 2;
+    const py = (1 - Math.asinh(Math.tan(rad)) / Math.PI) / 2 * n * tile - size / 2;
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext('2d'), jobs = [];
-    for (let x = Math.floor(px / 256); x * 256 < px + size; x++)
-      for (let y = Math.floor(py / 256); y * 256 < py + size; y++) {
-        const url = cfg.tileUrl.replace('{z}', z).replace('{x}', ((x % n) + n) % n).replace('{y}', y);
-        jobs.push(loadImage(url).then(img => ctx.drawImage(img, Math.round(x * 256 - px), Math.round(y * 256 - py), 256, 256)));
+    for (let x = Math.floor(px / tile); x * tile < px + size; x++)
+      for (let y = Math.floor(py / tile); y * tile < py + size; y++) {
+        const url = template.replace('{z}', zoom).replace('{x}', ((x % n) + n) % n).replace('{y}', y).replace('{key}', encodeURIComponent(cfg.satelliteKey));
+        jobs.push(loadImage(url).then(img => ctx.drawImage(img, Math.round(x * tile - px), Math.round(y * tile - py), tile, tile)));
       }
     await Promise.all(jobs);
     return canvas;
+  }
+
+  async function fetchMap(pos) {
+    if (cfg.satelliteKey) {
+      // Citra paling rinci tidak ada di semua tempat, jadi turun sampai dua tingkat.
+      for (let zoom = cfg.mapZoom; zoom >= cfg.mapZoom - 2; zoom--) {
+        try { return { image: await drawTiles(pos, cfg.satelliteUrl, zoom), credit: cfg.satelliteCredit, satellite: true }; }
+        catch { /* coba tingkat berikutnya */ }
+      }
+    }
+    return { image: await drawTiles(pos, cfg.tileUrl, cfg.mapZoom), credit: cfg.mapCredit, satellite: false };
+  }
+
+  // ---------- arah kamera ----------
+  let heading = null, headingTime = 0;
+
+  function onOrientation(e) {
+    let value = null;
+    if (typeof e.webkitCompassHeading === 'number') value = e.webkitCompassHeading;           // iPhone
+    else if (e.absolute && e.alpha !== null) {
+      const r = Math.PI / 180, a = e.alpha * r, b = e.beta * r, g = e.gamma * r;
+      const { sin, cos } = Math;
+      // Arah kamera belakang (sumbu -z ponsel) pada bidang datar: timur, utara.
+      let east = -(cos(a) * sin(g) + sin(a) * sin(b) * cos(g)), north = -(sin(a) * sin(g) - cos(a) * sin(b) * cos(g));
+      if (Math.hypot(east, north) < .3) { east = -sin(a) * cos(b); north = cos(a) * cos(b); }  // ponsel rebah: pakai sisi atasnya
+      value = Math.atan2(east, north) / r;
+    }
+    if (value === null || Number.isNaN(value)) return;
+    heading = (value + 360) % 360;
+    headingTime = Date.now();
+  }
+
+  // Dipanggil dari ketukan tombol, karena iPhone dan Chrome baru meminta izin untuk sensor arah.
+  function startCompass() {
+    const D = window.DeviceOrientationEvent;
+    if (inApp || !D) return;   // di .apk arah dibaca langsung dari sensor ponsel
+    for (const type of ['deviceorientationabsolute', 'deviceorientation']) window.addEventListener(type, onOrientation);
+    if (typeof D.requestPermission === 'function') D.requestPermission().catch(() => {});
   }
 
   function lookup() {
@@ -72,7 +110,7 @@
     running = (async () => {
       const [place, map] = await Promise.allSettled([
         cfg.addressUrl ? fetchPlace(pos) : null,
-        cfg.tileUrl ? fetchMap(pos) : null
+        cfg.tileUrl || cfg.satelliteKey ? fetchMap(pos) : null
       ]);
       state.place = place.value || null;
       state.placeNote = state.place ? '' : place.status === 'rejected' ? 'Alamat gagal dimuat, periksa internet' : 'Alamat tidak ditemukan';
@@ -99,6 +137,12 @@
 
   window.GeoLocation = {
     state,
+    startCompass,
+    // Derajat dari utara, atau null bila ponsel tidak punya kompas.
+    heading() {
+      if (inApp) { const h = window.GeotagAndroid.heading(); return h < 0 ? null : h; }
+      return Date.now() - headingTime < 3000 ? heading : null;
+    },
     start(callback) {
       onChange = callback;
       if (watchId !== null) navigator.geolocation.clearWatch(watchId);

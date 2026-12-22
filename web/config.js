@@ -11,7 +11,14 @@ window.GEOTAG_CONFIG = {
   // Isi false untuk mematikan pencarian alamat.
   addressUrl: 'https://nominatim.openstreetmap.org/reverse',
 
-  // Ubin peta. Aturan: https://operations.osmfoundation.org/policies/tiles/
+  // Citra satelit Esri World Imagery. Perlu kunci API dari akun ArcGIS Location Platform.
+  // Selama kunci kosong, foto memakai peta jalan OpenStreetMap di bawah.
+  // Aturan pemakaian citra di foto: https://doc.esri.com/en/arcgis-online/latest/reference/static-maps.html
+  satelliteKey: '',
+  satelliteUrl: 'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false&token={key}',
+  satelliteCredit: 'Powered by Esri | Esri, Vantor, Earthstar Geographics',
+
+  // Peta jalan. Aturan: https://operations.osmfoundation.org/policies/tiles/
   // Isi false untuk mematikan cuplikan peta.
   tileUrl: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
   mapZoom: 18,

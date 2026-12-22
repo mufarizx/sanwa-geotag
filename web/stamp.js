@@ -20,78 +20,113 @@
     });
   }
 
-  function formatTime(date) {
-    const day = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(date);
-    const zone = new Intl.DateTimeFormat('id-ID', { timeZoneName: 'short' }).formatToParts(date).find(p => p.type === 'timeZoneName');
-    return `${day}, ${clock(date, true)}${zone ? ' ' + zone.value : ''}`;
+  const two = n => String(n).padStart(2, '0');
+
+  // Contoh: Selasa, 22/12/2026 11:19 AM GMT +07:00
+  function formatTime(d) {
+    const day = new Intl.DateTimeFormat('id-ID', { weekday: 'long' }).format(d);
+    const off = -d.getTimezoneOffset(), abs = Math.abs(off);
+    return `${day}, ${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()} ${two(d.getHours() % 12 || 12)}:${two(d.getMinutes())} ` +
+      `${d.getHours() < 12 ? 'AM' : 'PM'} GMT ${off < 0 ? '-' : '+'}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
   }
 
-  function clock(date, seconds) {
-    return [date.getHours(), date.getMinutes(), ...(seconds ? [date.getSeconds()] : [])].map(n => String(n).padStart(2, '0')).join(':');
+  function box(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
   }
 
-  // info: { position:{lat,lon,accuracy,time}|null, place:{title,address}|null, placeNote, map, credit, logo, time }
+  // info: { position:{lat,lon,accuracy,time}|null, place:{title,address,country}|null, placeNote,
+  //         map:{image,credit,satellite}|null, heading, logo, time }
   function drawStamp(ctx, w, h, info) {
     const u = Math.min(w, h) / 100;              // satuan ukuran: 1% sisi pendek
-    const pad = 2.6 * u, map = 27 * u, gap = 3 * u;
+    const edge = 1.6 * u, pad = 2 * u, gap = 1.4 * u, radius = 1.4 * u;
+    const p = info.position, map = info.map ? 25 * u : 0;
     ctx.save();
     ctx.textBaseline = 'top';
 
     if (info.logo) {
-      // Alas putih supaya warna logo tetap terbaca di atas foto apa pun.
-      const k = Math.min(30 * u / info.logo.naturalWidth, 11 * u / info.logo.naturalHeight);
-      const lw = info.logo.naturalWidth * k, lh = info.logo.naturalHeight * k, edge = 1.6 * u;
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(pad, pad, lw + edge * 2, lh + edge * 2);
-      ctx.drawImage(info.logo, pad + edge, pad + edge, lw, lh);
+      const k = Math.min(32 * u / info.logo.naturalWidth, 11 * u / info.logo.naturalHeight);
+      ctx.drawImage(info.logo, 2.6 * u, 2.6 * u, info.logo.naturalWidth * k, info.logo.naturalHeight * k);
     }
 
-    const hasMap = !!info.map;
-    const textX = pad + (hasMap ? map + gap : 0);
-    const textW = Math.min(w - textX - pad, 110 * u);
+    const panelX = edge + (map ? map + gap : 0);
+    const panelW = Math.min(w - panelX - edge, 115 * u);
+    const textW = panelW - pad * 2;
     const rows = [];
-    const add = (text, size, weight, color, lines, after) => {
+    const add = (text, size, weight, lines, after = 0) => {
       ctx.font = `${weight} ${size * u}px ${FONT}`;
       wrap(ctx, text, textW, lines).forEach((t, i, all) =>
-        rows.push({ t, font: ctx.font, color, h: size * u * 1.28 + (i === all.length - 1 ? after * u : 0) }));
+        rows.push({ t, font: ctx.font, size: size * u, h: size * u * 1.25 + (i === all.length - 1 ? after * u : 0) }));
     };
-    const p = info.position;
     if (info.place) {
-      add(info.place.title, 4.3, 700, '#fff', 2, .7);
-      if (info.place.address) add(info.place.address, 3, 400, '#e6e8e6', 3, 1.1);
+      add(info.place.title, 4, 600, 2, .8);
+      if (info.place.country === 'id') rows[rows.length - 1].flag = true;
+      add(info.place.address, 2.75, 400, 4);
     } else {
-      add(info.placeNote || 'Alamat tidak tersedia', 3.6, 600, '#fff', 2, 1.1);
+      add(info.placeNote || 'Alamat tidak tersedia', 3.6, 600, 2, .8);
     }
     if (p) {
-      const old = info.time - p.time > 60000 ? `, posisi pukul ${clock(new Date(p.time))}` : '';
-      add(`${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`, 3.3, 600, '#ffd24a', 1, 0);
-      add(`Akurasi ±${Math.round(p.accuracy)} m${old}`, 2.7, 400, '#e6e8e6', 1, .8);
+      add(`Lat ${p.lat.toFixed(6)}° Long ${p.lon.toFixed(6)}°`, 2.75, 400, 1);
+      if (p.accuracy > 50) add(`Akurasi lokasi ±${Math.round(p.accuracy)} m`, 2.75, 400, 1);
+      const fix = new Date(p.time);
+      if (info.time - p.time > 60000) add(`Posisi terakhir pukul ${two(fix.getHours())}:${two(fix.getMinutes())}`, 2.75, 400, 1);
     } else {
-      add('Menunggu lokasi', 3.3, 600, '#ffd24a', 1, .8);
+      add('Menunggu lokasi', 2.75, 400, 1);
     }
-    add(formatTime(info.time), 3, 400, '#fff', 2, 0);
+    add(formatTime(info.time), 2.75, 400, 2);
 
     const textH = rows.reduce((n, r) => n + r.h, 0);
-    const panel = Math.max(textH, hasMap ? map : 0) + pad * 2;
-    const top = h - panel;
-    ctx.fillStyle = 'rgba(16,19,22,.78)';
-    ctx.fillRect(0, top, w, panel);
+    const panelH = Math.max(textH + pad * 2, map);
+    const top = h - edge - panelH;
+    if (map) drawMap(ctx, edge, top + panelH - map, map, u, radius, info);
 
-    if (hasMap) {
-      const y = top + (panel - map) / 2;
-      ctx.drawImage(info.map, pad, y, map, map);
-      drawPin(ctx, pad + map / 2, y + map / 2, 2.4 * u);
-      ctx.font = `400 ${1.85 * u}px ${FONT}`;
-      const band = 3 * u;
-      ctx.fillStyle = 'rgba(255,255,255,.88)';
-      ctx.fillRect(pad, y + map - band, map, band);
-      ctx.fillStyle = '#1b1f22';
-      ctx.textAlign = 'right';
-      ctx.fillText(info.credit, pad + map - .5 * u, y + map - band + .5 * u, map - u);
-      ctx.textAlign = 'left';
+    box(ctx, panelX, top, panelW, panelH, radius);
+    ctx.fillStyle = 'rgba(16,19,22,.72)';
+    ctx.fill();
+    let y = top + (panelH - textH) / 2;
+    ctx.fillStyle = '#fff';
+    for (const r of rows) {
+      ctx.font = r.font;
+      ctx.fillStyle = '#fff';
+      ctx.fillText(r.t, panelX + pad, y);
+      if (r.flag) {
+        const fh = r.size * .72, fw = fh * 1.5, end = panelX + pad + ctx.measureText(r.t).width + 1.2 * u;
+        if (end + fw < panelX + panelW - .5 * u) {
+          ctx.fillStyle = '#e6212a'; ctx.fillRect(end, y + r.size * .12, fw, fh / 2);
+          ctx.fillStyle = '#fff'; ctx.fillRect(end, y + r.size * .12 + fh / 2, fw, fh / 2);
+        }
+      }
+      y += r.h;
     }
-    let y = top + (panel - textH) / 2;
-    for (const r of rows) { ctx.font = r.font; ctx.fillStyle = r.color; ctx.fillText(r.t, textX, y); y += r.h; }
+    ctx.restore();
+  }
+
+  function drawMap(ctx, x, y, size, u, radius, info) {
+    const cx = x + size / 2, cy = y + size / 2;
+    ctx.save();
+    box(ctx, x, y, size, size, radius);
+    ctx.clip();
+    ctx.drawImage(info.map.image, x, y, size, size);
+    if (typeof info.heading === 'number') {
+      // Kerucut biru: arah kamera menghadap. Utara di atas.
+      const a = (info.heading - 90) * Math.PI / 180, r = size * .42, half = Math.PI / 7;
+      const fade = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+      fade.addColorStop(0, 'rgba(37,99,235,.95)');
+      fade.addColorStop(1, 'rgba(37,99,235,.15)');
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, r, a - half, a + half); ctx.closePath();
+      ctx.fillStyle = fade; ctx.fill();
+    }
+    drawPin(ctx, cx, cy, 2.2 * u);
+    // Atribusi wajib menurut aturan penyedia peta.
+    ctx.font = `400 ${1.7 * u}px ${FONT}`;
+    const lines = wrap(ctx, info.map.credit, size - 1.4 * u, 3), band = (lines.length * 2.05 + .6) * u;
+    ctx.fillStyle = info.map.satellite ? 'rgba(0,0,0,.55)' : 'rgba(255,255,255,.88)';
+    ctx.fillRect(x, y + size - band, size, band);
+    ctx.fillStyle = info.map.satellite ? '#fff' : '#1b1f22';
+    lines.forEach((t, i) => ctx.fillText(t, x + .7 * u, y + size - band + (.45 + i * 2.05) * u));
     ctx.restore();
   }
 

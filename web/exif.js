@@ -34,7 +34,7 @@
     return new Uint8Array(view.buffer);
   }
 
-  function buildSegment({ lat, lon, accuracy, fixTime, takenAt }) {
+  function buildSegment({ lat, lon, accuracy, heading, fixTime, takenAt }) {
     const t = takenAt, g = new Date(fixTime);
     const local = `${t.getFullYear()}:${pad(t.getMonth() + 1)}:${pad(t.getDate())} ${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
     const off = -t.getTimezoneOffset(), abs = Math.abs(off);
@@ -48,6 +48,7 @@
       [0x1d, ASCII, ascii(`${g.getUTCFullYear()}:${pad(g.getUTCMonth() + 1)}:${pad(g.getUTCDate())}`)],
       [0x1f, RATIONAL, [[Math.round(accuracy * 100), 100]]]
     ];
+    if (typeof heading === 'number') gpsTags.push([0x10, ASCII, ascii('M')], [0x11, RATIONAL, [[Math.round(heading * 100) % 36000, 100]]]);
     const main = (e, gps) => ifd([[0x0112, SHORT, [1]], [0x0131, ASCII, ascii('Sanwa GeoTag')], [0x0132, ASCII, ascii(local)], [0x8769, LONG, [e]], [0x8825, LONG, [gps]]], 8);
     const exifAt = 8 + main(0, 0).length;
     const exif = ifd(exifTags, exifAt);

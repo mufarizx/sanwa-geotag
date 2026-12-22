@@ -4,11 +4,21 @@ Kamera yang menempelkan logo, alamat, koordinat, waktu, dan peta lokasi pada fot
 
 ## Memasang di Android
 
-1. Unduh [`rilis/sanwa-geotag-1.0.apk`](rilis/sanwa-geotag-1.0.apk) ke ponsel (Android 8.0 ke atas).
+1. Unduh [`rilis/sanwa-geotag-1.1.apk`](rilis/sanwa-geotag-1.1.apk) ke ponsel (Android 8.0 ke atas).
 2. Buka berkasnya, lalu izinkan pemasangan dari sumber ini bila diminta.
-3. Buka aplikasi dan izinkan kamera serta lokasi. Foto tersimpan di Galeri, album "Sanwa GeoTag".
+3. Buka aplikasi dan izinkan kamera serta lokasi. Setiap foto langsung tersimpan di Galeri, album "Sanwa GeoTag".
 
 Berkas .apk tidak bisa dipasang di iPhone. Untuk iPhone, unggah isi folder `web/` ke hosting https, lalu buka alamatnya di Safari.
+
+## Mengaktifkan citra satelit
+
+Selama kunci belum diisi, foto memakai peta jalan OpenStreetMap. Untuk citra satelit Esri:
+
+1. Buat akun [ArcGIS Location Platform](https://location.arcgis.com/) dan buat kunci API dengan izin basemap.
+2. Isi `satelliteKey` di `web/config.js`.
+3. Bangun ulang .apk dan pasang versi barunya.
+
+Esri [membolehkan](https://doc.esri.com/en/arcgis-online/latest/reference/static-maps.html) cuplikan peta untuk keperluan internal perusahaan asalkan atribusinya tetap tampil. Kunci ini ikut di dalam .apk, jadi jaga agar repository tetap privat.
 
 ## Isi repository
 
@@ -32,6 +42,7 @@ Untuk menandatangani, taruh `keystore.properties` dan `sanwa-geotag.jks` di fold
 ## Batasan
 
 - Alamat dan peta berasal dari OpenStreetMap. Layanan alamatnya dibatasi 1 permintaan per detik untuk seluruh pemakai, dan aksesnya bisa dicabut sewaktu-waktu. Baca aturan [alamat](https://operations.osmfoundation.org/policies/nominatim/) dan [peta](https://operations.osmfoundation.org/policies/tiles/).
+- Arah kamera di peta mengikuti kompas ponsel dan bisa meleset di dekat logam. Foto lewat tombol "Kamera ponsel" tidak memuat arah.
 - Waktu dan lokasi mengikuti ponsel. Aplikasi ini tidak mendeteksi GPS palsu.
 - Tanpa internet, foto tetap memuat koordinat dan waktu, tetapi tanpa alamat dan peta.
 - Di iOS 26 ada [laporan](https://developer.apple.com/forums/thread/801146) kamera terputar bila versi web dibuka dari Layar Utama. Bila terjadi, buka lewat Safari atau tekan "Kamera ponsel".

@@ -4,7 +4,7 @@
   const $ = id => document.getElementById(id);
   const app = $('app'), video = $('video'), overlay = $('overlay'), stage = $('stage'), viewport = $('viewport');
   const MAX_SIDE = 4000;   // Safari di iPhone membatasi kanvas sekitar 16 juta piksel
-  let stream = null, facing = 'environment', logo = null, busy = false, photo = null, photoUrl = null, noticeUntil = 0;
+  let stream = null, facing = 'environment', logo = null, busy = false, photo = null, photoUrl = null, noticeUntil = 0, reviewNote = '';
 
   const show = view => { app.dataset.view = view; };
 
@@ -65,7 +65,7 @@
     overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
     if (overlay.width) GeoStamp.draw(overlay.getContext('2d'), overlay.width, overlay.height, {
       position: s.position, place: s.place, placeNote: s.placeNote || 'Mencari lokasi', map: s.map,
-      credit: cfg.mapCredit, logo, time: new Date()
+      heading: cameraHeading(), logo, time: new Date()
     });
     $('btn-shutter').disabled = busy || !ready || !stream || !video.videoWidth;
     $('btn-native').disabled = busy || !ready;
@@ -87,7 +87,13 @@
     return c;
   }
 
-  async function process(makeCanvas) {
+  // Kompas menunjuk arah kamera belakang; kamera depan menghadap sebaliknya.
+  function cameraHeading() {
+    const h = geo.heading();
+    return h === null ? null : facing === 'user' ? (h + 180) % 360 : h;
+  }
+
+  async function process(makeCanvas, heading) {
     if (busy) return;
     busy = true;
     noticeUntil = 0;
@@ -96,11 +102,11 @@
       const canvas = await makeCanvas();
       refresh();
       const info = await geo.prepare();
-      GeoStamp.draw(canvas.getContext('2d'), canvas.width, canvas.height, { ...info, credit: cfg.mapCredit, logo, time: takenAt });
+      GeoStamp.draw(canvas.getContext('2d'), canvas.width, canvas.height, { ...info, heading, logo, time: takenAt });
       const raw = await new Promise(ok => canvas.toBlob(ok, 'image/jpeg', .92));
       if (!raw) throw new Error('toBlob');
       const p = info.position;
-      const blob = await GeoExif.addTo(raw, { lat: p.lat, lon: p.lon, accuracy: p.accuracy, fixTime: p.time, takenAt });
+      const blob = await GeoExif.addTo(raw, { lat: p.lat, lon: p.lon, accuracy: p.accuracy, heading, fixTime: p.time, takenAt });
       const two = n => String(n).padStart(2, '0'), t = takenAt;
       const name = `${cfg.filePrefix}_${t.getFullYear()}${two(t.getMonth() + 1)}${two(t.getDate())}-${two(t.getHours())}${two(t.getMinutes())}${two(t.getSeconds())}.jpg`;
       openReview(new File([blob], name, { type: 'image/jpeg' }), info);
@@ -119,25 +125,29 @@
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     photoUrl = URL.createObjectURL(file);
     $('result').src = photoUrl;
-    const missing = [!info.place && 'alamat', cfg.tileUrl && !info.map && 'peta'].filter(Boolean);
-    $('review-status').textContent = missing.length ? `Foto jadi tanpa ${missing.join(' dan ')}. Koordinat tetap tercatat.` : 'Foto siap';
+    const missing = [!info.place && 'alamat', !info.map && 'peta'].filter(Boolean);
+    reviewNote = missing.length ? `Foto tanpa ${missing.join(' dan ')}, koordinat tetap tercatat.` : '';
+    $('review-status').textContent = android ? 'Menyimpan ke Galeri' : reviewNote || 'Foto siap';
     const canShare = !!android || !!(navigator.canShare && navigator.canShare({ files: [file] }));
     const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     // Di iPhone, foto masuk ke aplikasi Foto lewat lembar Bagikan > Simpan Gambar.
     $('btn-share').hidden = !canShare;
     $('btn-share').textContent = ios ? 'Simpan atau bagikan' : 'Bagikan';
     $('btn-share').className = ios ? 'primary' : 'secondary';
-    $('btn-save').hidden = ios && canShare;
+    $('btn-save').hidden = !!android || (ios && canShare);
+    $('btn-again').className = android ? 'primary' : 'secondary';
     stopCamera();
     show('review');
+    if (android) sendToAndroid(false);
   }
 
-  // Di .apk foto disimpan ke Galeri oleh kode Android. Membagikan juga menyimpannya, sekali saja per foto.
+  // Di .apk foto langsung disimpan ke Galeri begitu jadi, sekali per foto. Tombol Simpan muncul hanya bila gagal.
   function sendToAndroid(share) {
     const reader = new FileReader();
     reader.onload = () => {
       const ok = android.saveImage(reader.result.split(',')[1], photo.name, share);
-      $('review-status').textContent = ok ? 'Foto tersimpan di Galeri, album Sanwa GeoTag' : 'Foto gagal disimpan. Periksa ruang penyimpanan dan izin aplikasi.';
+      $('btn-save').hidden = ok;
+      $('review-status').textContent = ok ? ['Foto tersimpan di Galeri.', reviewNote].join(' ').trim() : 'Foto gagal disimpan. Periksa ruang penyimpanan dan izin aplikasi.';
     };
     reader.readAsDataURL(photo);
   }
@@ -159,9 +169,10 @@
       return;
     }
     geo.start(refresh);
+    geo.startCompass();
     openCamera();
   });
-  $('btn-shutter').addEventListener('click', () => process(async () => toCanvas(video, video.videoWidth, video.videoHeight)));
+  $('btn-shutter').addEventListener('click', () => process(async () => toCanvas(video, video.videoWidth, video.videoHeight), cameraHeading()));
   $('btn-flip').addEventListener('click', () => { facing = facing === 'user' ? 'environment' : 'user'; startCamera(); });
   $('btn-retry').addEventListener('click', () => { geo.start(refresh); startCamera(); });
   $('btn-native').addEventListener('click', () => $('native-input').click());

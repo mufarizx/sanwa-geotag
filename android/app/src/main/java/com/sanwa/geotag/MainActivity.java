@@ -7,6 +7,10 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,6 +21,7 @@ import android.util.Log;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -53,6 +58,8 @@ public class MainActivity extends Activity {
     private File photoFile;
     private String savedName;
     private Uri savedUri;
+    private SensorManager sensors;
+    private volatile float heading = -1;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -83,6 +90,40 @@ public class MainActivity extends Activity {
         web.setWebChromeClient(new Permissions());
         web.loadUrl("https://" + HOST + "/index.html");
     }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        sensors = getSystemService(SensorManager.class);
+        Sensor rotation = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        if (rotation != null) sensors.registerListener(compass, rotation, SensorManager.SENSOR_DELAY_UI);
+    }
+
+    @Override
+    protected void onPause() {
+        sensors.unregisterListener(compass);
+        heading = -1;
+        super.onPause();
+    }
+
+    /** Arah kamera belakang dari utara, dalam derajat. */
+    private final SensorEventListener compass = new SensorEventListener() {
+        private final float[] r = new float[9];
+
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            SensorManager.getRotationMatrixFromVector(r, event.values);
+            double east = -r[2], north = -r[5];
+            if (Math.hypot(east, north) < 0.3) { // ponsel rebah: pakai arah sisi atasnya
+                east = r[1];
+                north = r[4];
+            }
+            heading = (float) ((Math.toDegrees(Math.atan2(east, north)) + 360) % 360);
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) { }
+    };
 
     @Override
     protected void onDestroy() {
@@ -117,6 +158,14 @@ public class MainActivity extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             return !HOST.equals(request.getUrl().getHost());
+        }
+
+        // Android bisa menghentikan proses halaman saat memori habis. Tanpa ini seluruh aplikasi ikut tertutup.
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            Log.e(TAG, "Proses halaman berhenti, crash=" + detail.didCrash());
+            if (view == web) recreate();
+            return true;
         }
     }
 
@@ -230,6 +279,12 @@ public class MainActivity extends Activity {
     // ---------- simpan dan bagikan ----------
 
     private class Bridge {
+        /** -1 bila ponsel tidak punya kompas. */
+        @JavascriptInterface
+        public float heading() {
+            return heading;
+        }
+
         @JavascriptInterface
         public boolean saveImage(String base64, String name, boolean share) {
             try {
