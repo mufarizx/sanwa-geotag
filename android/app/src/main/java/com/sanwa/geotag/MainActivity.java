@@ -1,0 +1,286 @@
+package com.sanwa.geotag;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
+import android.util.Log;
+import android.webkit.GeolocationPermissions;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Menampilkan halaman dari folder web/ dan memberinya kamera, lokasi, Galeri, dan tombol bagikan. */
+public class MainActivity extends Activity {
+    private static final String TAG = "SanwaGeoTag";
+    // Domain yang disediakan Google khusus untuk aset lokal, supaya halaman dianggap https.
+    private static final String HOST = "appassets.androidplatform.net";
+    private static final String ALBUM = "Sanwa GeoTag";
+    private static final int REQUEST_PERMISSIONS = 1;
+    private static final int REQUEST_PHOTO = 2;
+
+    private WebView web;
+    private final List<Runnable> waiting = new ArrayList<>();
+    private ValueCallback<Uri[]> photoCallback;
+    private File photoFile;
+    private String savedName;
+    private Uri savedUri;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        web = new WebView(this);
+        web.setBackgroundColor(getColor(R.color.background));
+        FrameLayout root = new FrameLayout(this);
+        root.addView(web);
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        setContentView(root);
+
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(true);
+        settings.setTextZoom(100);
+        // OpenStreetMap mewajibkan aplikasi mengenalkan diri dengan namanya sendiri.
+        settings.setUserAgentString(TAG + "/" + BuildConfig.VERSION_NAME + " (Android)");
+        web.addJavascriptInterface(new Bridge(), "GeotagAndroid");
+        web.setWebViewClient(new LocalPages());
+        web.setWebChromeClient(new Permissions());
+        web.loadUrl("https://" + HOST + "/index.html");
+    }
+
+    @Override
+    protected void onDestroy() {
+        web.destroy();
+        super.onDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        web.evaluateJavascript("!!(window.geotagBack && window.geotagBack())", handled -> {
+            if (!"true".equals(handled)) finish();
+        });
+    }
+
+    // ---------- halaman lokal ----------
+
+    private class LocalPages extends WebViewClient {
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            Uri url = request.getUrl();
+            if (!HOST.equals(url.getHost())) return null;
+            String path = url.getPath() == null ? "" : url.getPath().substring(1);
+            try {
+                return new WebResourceResponse(mimeType(path), "utf-8", getAssets().open(path));
+            } catch (IOException e) {
+                return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0]));
+            }
+        }
+
+        // Halaman ini punya akses ke Galeri, jadi alamat lain tidak boleh dibuka di dalamnya.
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            return !HOST.equals(request.getUrl().getHost());
+        }
+    }
+
+    private static String mimeType(String path) {
+        if (path.endsWith(".html")) return "text/html";
+        if (path.endsWith(".js")) return "text/javascript";
+        if (path.endsWith(".css")) return "text/css";
+        if (path.endsWith(".png")) return "image/png";
+        if (path.endsWith(".webmanifest")) return "application/manifest+json";
+        return "application/octet-stream";
+    }
+
+    // ---------- izin, kamera, lokasi ----------
+
+    private boolean has(String permission) {
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasLocation() {
+        return has(Manifest.permission.ACCESS_FINE_LOCATION) || has(Manifest.permission.ACCESS_COARSE_LOCATION);
+    }
+
+    /** Kamera dan lokasi diminta hampir bersamaan oleh halaman, jadi digabung dalam satu permintaan izin. */
+    private void withPermissions(Runnable next) {
+        List<String> missing = new ArrayList<>();
+        if (!has(Manifest.permission.CAMERA)) missing.add(Manifest.permission.CAMERA);
+        if (!hasLocation()) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            missing.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        }
+        if (Build.VERSION.SDK_INT < 29 && !has(Manifest.permission.WRITE_EXTERNAL_STORAGE))
+            missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        if (missing.isEmpty()) {
+            next.run();
+            return;
+        }
+        waiting.add(next);
+        if (waiting.size() == 1) requestPermissions(missing.toArray(new String[0]), REQUEST_PERMISSIONS);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        if (code != REQUEST_PERMISSIONS) return;
+        List<Runnable> ready = new ArrayList<>(waiting);
+        waiting.clear();
+        for (Runnable r : ready) r.run();
+    }
+
+    private class Permissions extends WebChromeClient {
+        @Override
+        public void onPermissionRequest(PermissionRequest request) {
+            boolean cameraOnly = request.getResources().length == 1
+                    && PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(request.getResources()[0]);
+            if (!cameraOnly || !HOST.equals(request.getOrigin().getHost())) {
+                request.deny();
+                return;
+            }
+            withPermissions(() -> {
+                if (has(Manifest.permission.CAMERA)) request.grant(request.getResources());
+                else request.deny();
+            });
+        }
+
+        @Override
+        public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+            withPermissions(() -> callback.invoke(origin, hasLocation(), false));
+        }
+
+        // Tombol "Kamera ponsel": membuka aplikasi kamera bawaan, bukan galeri.
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (photoCallback != null) photoCallback.onReceiveValue(null);
+            photoCallback = callback;
+            withPermissions(MainActivity.this::openPhoneCamera);
+            return true;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void openPhoneCamera() {
+        try {
+            File dir = new File(getCacheDir(), "kamera");
+            dir.mkdirs();
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) f.delete();
+            photoFile = new File(dir, System.currentTimeMillis() + ".jpg");
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".files", photoFile);
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                    .putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, REQUEST_PHOTO);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.e(TAG, "Kamera bawaan tidak bisa dibuka", e);
+            finishPhoto(null);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request != REQUEST_PHOTO) return;
+        boolean taken = result == RESULT_OK && photoFile != null && photoFile.length() > 0;
+        finishPhoto(taken ? new Uri[]{FileProvider.getUriForFile(this, getPackageName() + ".files", photoFile)} : null);
+    }
+
+    private void finishPhoto(Uri[] uris) {
+        if (photoCallback != null) photoCallback.onReceiveValue(uris);
+        photoCallback = null;
+    }
+
+    // ---------- simpan dan bagikan ----------
+
+    private class Bridge {
+        @JavascriptInterface
+        public boolean saveImage(String base64, String name, boolean share) {
+            try {
+                if (!name.equals(savedName)) {
+                    savedUri = saveToGallery(Base64.decode(base64, Base64.DEFAULT), new File(name).getName());
+                    savedName = name;
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.e(TAG, "Foto gagal disimpan", e);
+                return false;
+            }
+            if (share) runOnUiThread(() -> share(savedUri));
+            return true;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private Uri saveToGallery(byte[] jpeg, String name) throws IOException {
+        ContentResolver resolver = getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+        if (Build.VERSION.SDK_INT >= 29) {
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + ALBUM);
+            values.put(MediaStore.Images.Media.IS_PENDING, 1);
+        } else {
+            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), ALBUM);
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Album tidak bisa dibuat");
+            values.put(MediaStore.Images.Media.DATA, new File(dir, name).getPath());
+        }
+        Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new IOException("Galeri menolak foto");
+        try (OutputStream out = resolver.openOutputStream(uri)) {
+            if (out == null) throw new IOException("Galeri menolak foto");
+            out.write(jpeg);
+        } catch (IOException e) {
+            resolver.delete(uri, null, null);
+            throw e;
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            resolver.update(uri, done, null, null);
+        }
+        return uri;
+    }
+
+    private void share(Uri uri) {
+        Intent send = new Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        send.setClipData(android.content.ClipData.newRawUri(null, uri));
+        startActivity(Intent.createChooser(send, "Bagikan foto"));
+    }
+}

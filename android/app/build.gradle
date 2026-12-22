@@ -1,0 +1,35 @@
+plugins { id 'com.android.application' }
+
+// Kunci penandatanganan dibaca dari android/keystore.properties, yang tidak ikut ke Git.
+def keyFile = rootProject.file('keystore.properties')
+def keys = new Properties()
+if (keyFile.exists()) keyFile.withInputStream { keys.load(it) }
+
+android {
+    namespace 'com.sanwa.geotag'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.sanwa.geotag'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        if (keyFile.exists()) release {
+            storeFile rootProject.file(keys.storeFile)
+            storePassword keys.storePassword
+            keyAlias keys.keyAlias
+            keyPassword keys.keyPassword
+        }
+    }
+    buildTypes {
+        release { if (keyFile.exists()) signingConfig signingConfigs.release }
+    }
+    // Halaman aplikasi diambil dari folder web/, jadi versi web dan .apk selalu sama.
+    sourceSets.main.assets.srcDirs = ['../../web']
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies { implementation 'androidx.core:core:1.16.0' }
