@@ -32,7 +32,7 @@ button:disabled{cursor:default;opacity:.4}
 .blink{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none}
 .controls{display:flex;justify-content:space-between;align-items:center;padding:18px 32px;background:#000}
 .round{position:relative;width:56px;height:56px;padding:0;border-radius:50%;background:#2c2c2e;color:#fff;display:grid;place-items:center}
-.last img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
+.last img{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
 .last:disabled{opacity:1}
 .last.saving::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:3px solid transparent;border-top-color:#fff;animation:spin .8s linear infinite}
 .last.failed::after{content:"!";position:absolute;right:-4px;top:-4px;width:22px;height:22px;border-radius:50%;background:var(--error);color:#3a0b02;font-size:15px;font-weight:700;line-height:22px}
