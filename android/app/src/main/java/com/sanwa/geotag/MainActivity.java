@@ -8,7 +8,10 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.IntentSender;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.hardware.Sensor;
@@ -67,6 +70,8 @@ import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -560,15 +565,38 @@ public class MainActivity extends Activity {
         /** Membuka foto terakhir di aplikasi Galeri. */
         @JavascriptInterface
         public boolean openLastPhoto() {
-            if (lastPhoto == null) return false;
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(lastPhoto, "image/jpeg")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-                return true;
-            } catch (ActivityNotFoundException e) {
-                return false;
-            }
+            Uri photo = lastPhoto;
+            if (photo == null) return false;
+            Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(photo, "image/jpeg")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            for (GalleryApps.Viewer app : galleryApps(view))
+                if (open(new Intent(view).setClassName(app.packageName, app.activity))) return true;
+            return open(view);   // galeri tidak dikenali: Android yang menawarkan pilihan
         }
+    }
+
+    private boolean open(Intent intent) {
+        try {
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.w(TAG, "Tidak bisa dibuka: " + intent.getComponent(), e);
+            return false;
+        }
+    }
+
+    private List<GalleryApps.Viewer> galleryApps(Intent view) {
+        PackageManager packages = getPackageManager();
+        Set<String> galleries = new HashSet<>();
+        Intent gallery = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY);
+        for (ResolveInfo r : packages.queryIntentActivities(gallery, 0)) galleries.add(r.activityInfo.packageName);
+        List<GalleryApps.Viewer> viewers = new ArrayList<>();
+        for (ResolveInfo r : packages.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY)) {
+            ActivityInfo a = r.activityInfo;
+            boolean system = (a.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+            if (a.exported) viewers.add(new GalleryApps.Viewer(a.packageName, a.name, system));
+        }
+        return GalleryApps.inOrder(viewers, galleries);
     }
 
     private void send(String script) {
