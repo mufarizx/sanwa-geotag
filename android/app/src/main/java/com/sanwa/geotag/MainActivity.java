@@ -4,10 +4,13 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -22,8 +25,10 @@ import android.os.Environment;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
+import android.util.Size;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -57,14 +62,19 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-/** Menampilkan halaman dari folder web/ dan memberinya kamera, lokasi, Galeri, dan tombol bagikan. */
+/** Menampilkan halaman dari folder web/ dan memberinya kamera, lokasi, dan Galeri. */
 public class MainActivity extends Activity {
     private static final String TAG = "SanwaGeoTag";
     // Domain yang disediakan Google khusus untuk aset lokal, supaya halaman dianggap https.
@@ -75,11 +85,12 @@ public class MainActivity extends Activity {
     private static final int REQUEST_SETTINGS = 3;
 
     private WebView web;
-    private final List<Runnable> waiting = new ArrayList<>();
+    private final ArrayDeque<Ask> asks = new ArrayDeque<>();
+    private final ExecutorService files = Executors.newSingleThreadExecutor();
+    private volatile Uri lastPhoto;
+    private final Set<String> blocked = ConcurrentHashMap.newKeySet();
     private ValueCallback<Uri[]> photoCallback;
     private File photoFile;
-    private String savedName;
-    private Uri savedUri;
     private SensorManager sensors;
     private volatile float heading = -1;
     private FusedLocationProviderClient fused;
@@ -125,6 +136,8 @@ public class MainActivity extends Activity {
         Sensor rotation = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         if (rotation != null) sensors.registerListener(compass, rotation, SensorManager.SENSOR_DELAY_UI);
         if (wantsLocation && has(Manifest.permission.ACCESS_FINE_LOCATION)) receiveLocation();
+        // Izin bisa berubah selama aplikasi ditinggal, misalnya dari Pengaturan.
+        sendPermissions(null);
     }
 
     @Override
@@ -157,6 +170,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        files.shutdown();
         web.destroy();
         super.onDestroy();
     }
@@ -165,7 +179,9 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         web.evaluateJavascript("!!(window.geotagBack && window.geotagBack())", handled -> {
-            if (!"true".equals(handled)) finish();
+            // Foto yang masih diproses tetap diselesaikan di latar belakang.
+            if ("true".equals(handled)) moveTaskToBack(true);
+            else finish();
         });
     }
 
@@ -218,30 +234,70 @@ public class MainActivity extends Activity {
         return has(Manifest.permission.ACCESS_FINE_LOCATION) || has(Manifest.permission.ACCESS_COARSE_LOCATION);
     }
 
-    /** Kamera dan lokasi diminta hampir bersamaan oleh halaman, jadi digabung dalam satu permintaan izin. */
-    private void withPermissions(Runnable next) {
-        List<String> missing = new ArrayList<>();
-        if (!has(Manifest.permission.CAMERA)) missing.add(Manifest.permission.CAMERA);
-        if (!has(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
-            missing.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+    private static final String[] LOCATION = {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
+    // Sampai Android 9 menulis ke Galeri perlu izin tersendiri, diminta bersama kamera.
+    private static final String[] CAMERA = Build.VERSION.SDK_INT < 29
+            ? new String[]{Manifest.permission.CAMERA, Manifest.permission.WRITE_EXTERNAL_STORAGE}
+            : new String[]{Manifest.permission.CAMERA};
+
+    private static class Ask {
+        final String[] permissions;
+        final Runnable next;
+
+        Ask(String[] permissions, Runnable next) {
+            this.permissions = permissions;
+            this.next = next;
         }
-        if (Build.VERSION.SDK_INT < 29 && !has(Manifest.permission.WRITE_EXTERNAL_STORAGE))
-            missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
-        if (missing.isEmpty()) {
-            next.run();
-            return;
+    }
+
+    /** Meminta izin yang belum ada, lalu menjalankan next. Android hanya menerima satu permintaan pada satu waktu. */
+    private void withPermissions(String[] permissions, Runnable next) {
+        asks.add(new Ask(permissions, next));
+        if (asks.size() == 1) nextAsk();
+    }
+
+    private void nextAsk() {
+        while (!asks.isEmpty()) {
+            for (String p : asks.peek().permissions) {
+                if (has(p)) continue;
+                requestPermissions(asks.peek().permissions, REQUEST_PERMISSIONS);
+                return;
+            }
+            asks.poll().next.run();
         }
-        waiting.add(next);
-        if (waiting.size() == 1) requestPermissions(missing.toArray(new String[0]), REQUEST_PERMISSIONS);
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        if (code != REQUEST_PERMISSIONS) return;
-        List<Runnable> ready = new ArrayList<>(waiting);
-        waiting.clear();
-        for (Runnable r : ready) r.run();
+        if (code != REQUEST_PERMISSIONS || asks.isEmpty()) return;
+        asks.poll().next.run();
+        nextAsk();
+    }
+
+    /** asked: izin yang baru saja dijawab. Bila tetap ditolak dan Android tidak mau bertanya lagi, statusnya blocked. */
+    private JSONObject permissions(String asked) {
+        String location = has(Manifest.permission.ACCESS_FINE_LOCATION) ? "granted"
+                : isBlocked(asked, Manifest.permission.ACCESS_FINE_LOCATION) ? "blocked"
+                : hasLocation() ? "approximate" : "ask";
+        String camera = has(Manifest.permission.CAMERA) ? "granted"
+                : isBlocked(asked, Manifest.permission.CAMERA) ? "blocked" : "ask";
+        try {
+            return new JSONObject().put("location", location).put("camera", camera);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private boolean isBlocked(String asked, String permission) {
+        if (permission.equals(asked)) {
+            if (shouldShowRequestPermissionRationale(permission)) blocked.remove(permission);
+            else blocked.add(permission);
+        }
+        return blocked.contains(permission);
+    }
+
+    private void sendPermissions(String asked) {
+        web.evaluateJavascript("window.geotagPermissions && window.geotagPermissions(" + permissions(asked) + ")", null);
     }
 
     // ---------- lokasi ----------
@@ -264,7 +320,7 @@ public class MainActivity extends Activity {
     };
 
     private void startLocation() {
-        withPermissions(() -> {
+        withPermissions(LOCATION, () -> {
             if (!has(Manifest.permission.ACCESS_FINE_LOCATION)) {
                 // Lokasi perkiraan bisa meleset beberapa kilometer, jadi tidak dipakai.
                 locationFailed(hasLocation() ? "approximate" : "denied");
@@ -370,7 +426,7 @@ public class MainActivity extends Activity {
                 request.deny();
                 return;
             }
-            withPermissions(() -> {
+            withPermissions(CAMERA, () -> {
                 if (has(Manifest.permission.CAMERA)) request.grant(request.getResources());
                 else request.deny();
             });
@@ -378,7 +434,7 @@ public class MainActivity extends Activity {
 
         @Override
         public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
-            withPermissions(() -> callback.invoke(origin, hasLocation(), false));
+            withPermissions(LOCATION, () -> callback.invoke(origin, hasLocation(), false));
         }
 
         // Tombol "Kamera ponsel": membuka aplikasi kamera bawaan, bukan galeri.
@@ -386,7 +442,7 @@ public class MainActivity extends Activity {
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (photoCallback != null) photoCallback.onReceiveValue(null);
             photoCallback = callback;
-            withPermissions(MainActivity.this::openPhoneCamera);
+            withPermissions(CAMERA, MainActivity.this::openPhoneCamera);
             return true;
         }
     }
@@ -423,9 +479,34 @@ public class MainActivity extends Activity {
         photoCallback = null;
     }
 
-    // ---------- simpan dan bagikan ----------
+    // ---------- Galeri ----------
 
     private class Bridge {
+        /** {"location": "ask|granted|approximate|blocked", "camera": "ask|granted|blocked"} */
+        @JavascriptInterface
+        public String permissions() {
+            return MainActivity.this.permissions(null).toString();
+        }
+
+        /** Jawabannya dikirim ke window.geotagPermissions. */
+        @JavascriptInterface
+        public void requestLocation() {
+            runOnUiThread(() -> withPermissions(LOCATION, () -> sendPermissions(Manifest.permission.ACCESS_FINE_LOCATION)));
+        }
+
+        @JavascriptInterface
+        public void requestCamera() {
+            runOnUiThread(() -> withPermissions(CAMERA, () -> sendPermissions(Manifest.permission.CAMERA)));
+        }
+
+        @JavascriptInterface
+        public void openSettings() {
+            runOnUiThread(() -> {
+                blocked.clear();
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
+            });
+        }
+
         /** false bila ponsel tidak punya layanan Google; halaman lalu memakai lokasi dari WebView. */
         @JavascriptInterface
         public boolean startLocation() {
@@ -446,20 +527,78 @@ public class MainActivity extends Activity {
             return heading;
         }
 
+        /** Menulis foto di latar belakang. Hasilnya dikirim ke window.geotagSaved. */
         @JavascriptInterface
-        public boolean saveImage(String base64, String name, boolean share) {
-            try {
-                if (!name.equals(savedName)) {
-                    savedUri = saveToGallery(Base64.decode(base64, Base64.DEFAULT), new File(name).getName());
-                    savedName = name;
+        public void saveImage(String base64, String name) {
+            files.execute(() -> {
+                boolean ok = false;
+                try {
+                    lastPhoto = saveToGallery(Base64.decode(base64, Base64.DEFAULT), new File(name).getName());
+                    ok = true;
+                } catch (IOException | RuntimeException e) {
+                    Log.e(TAG, "Foto gagal disimpan", e);
                 }
-            } catch (IOException | RuntimeException e) {
-                Log.e(TAG, "Foto gagal disimpan", e);
+                send("window.geotagSaved(" + JSONObject.quote(name) + "," + ok + ")");
+            });
+        }
+
+        /** Gambar kecil foto terbaru dikirim ke window.geotagLastPhoto, kosong bila tidak ada. */
+        @JavascriptInterface
+        public void loadLastPhoto() {
+            files.execute(() -> {
+                String image = "";
+                try {
+                    lastPhoto = findLastPhoto();
+                    if (lastPhoto != null) image = "data:image/jpeg;base64," + thumbnail(lastPhoto);
+                } catch (IOException | RuntimeException e) {
+                    Log.w(TAG, "Foto terakhir tidak bisa dibaca", e);
+                }
+                send("window.geotagLastPhoto('" + image + "')");
+            });
+        }
+
+        /** Membuka foto terakhir di aplikasi Galeri. */
+        @JavascriptInterface
+        public boolean openLastPhoto() {
+            if (lastPhoto == null) return false;
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(lastPhoto, "image/jpeg")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                return true;
+            } catch (ActivityNotFoundException e) {
                 return false;
             }
-            if (share) runOnUiThread(() -> share(savedUri));
-            return true;
         }
+    }
+
+    private void send(String script) {
+        runOnUiThread(() -> {
+            if (!isDestroyed()) web.evaluateJavascript(script, null);
+        });
+    }
+
+    /** Foto terbaru buatan aplikasi ini yang masih ada di Galeri. */
+    @SuppressWarnings("deprecation")
+    private Uri findLastPhoto() {
+        String folder = Build.VERSION.SDK_INT >= 29 ? MediaStore.Images.Media.RELATIVE_PATH : MediaStore.Images.Media.DATA;
+        try (Cursor c = getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                new String[]{MediaStore.Images.Media._ID}, folder + " LIKE ?", new String[]{"%/" + ALBUM + "/%"},
+                MediaStore.Images.Media._ID + " DESC")) {
+            if (c == null || !c.moveToFirst()) return null;
+            return ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0));
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private String thumbnail(Uri photo) throws IOException {
+        Bitmap small = Build.VERSION.SDK_INT >= 29
+                ? getContentResolver().loadThumbnail(photo, new Size(256, 256), null)
+                : MediaStore.Images.Thumbnails.getThumbnail(getContentResolver(), ContentUris.parseId(photo),
+                        MediaStore.Images.Thumbnails.MINI_KIND, null);
+        if (small == null) throw new IOException("Gambar kecil kosong");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        small.compress(Bitmap.CompressFormat.JPEG, 80, out);
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
     }
 
     @SuppressWarnings("deprecation")
@@ -491,12 +630,5 @@ public class MainActivity extends Activity {
             resolver.update(uri, done, null, null);
         }
         return uri;
-    }
-
-    private void share(Uri uri) {
-        Intent send = new Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        send.setClipData(android.content.ClipData.newRawUri(null, uri));
-        startActivity(Intent.createChooser(send, "Bagikan foto"));
     }
 }

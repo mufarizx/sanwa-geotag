@@ -7,13 +7,17 @@
   const showMap = !useGoogle && !!(cfg.tileUrl || cfg.satelliteKey);
   const MOVED = 30;            // meter: di atas ini alamat dan peta di pratinjau dicari ulang
   const MOVED_PHOTO = 10;      // meter: batas yang lebih ketat saat foto diambil
-  const GOOD_ACCURACY = 20;    // meter: foto menunggu sampai akurasi ini tercapai, paling lama WAIT_ACCURACY
-  const WAIT_ACCURACY = 8000;
+  const GOOD_ACCURACY = 20;    // meter: titik dengan akurasi ini langsung dipakai
+  const SETTLE = 8000;         // GPS baru menyala butuh waktu; foto hanya menunggu dalam masa ini, sesudahnya titik terbaik dipakai
+  const STALE = inApp ? 15000 : 30000;   // titik yang lebih tua dari ini disegarkan dulu
+  const WAIT_FRESH = 5000;
+  const LOOKUP_LIMIT = 9000;   // batas total alamat dan peta, termasuk semua percobaan cadangan
   const MIN_INTERVAL = 20000;  // jeda minimal pencarian otomatis, sesuai aturan OpenStreetMap
   const CACHE_KEY = 'geotag-alamat-3';
 
-  const state = { position: null, place: null, placeNote: '', map: null, at: null, error: '' };
-  let watchId = null, lastLookup = 0, running = null, onChange = () => {};
+  const state = { position: null, place: null, placeNote: '', map: null, at: null, complete: false, error: '', denied: false, waiting: 0 };
+  let watchId = null, lastLookup = 0, running = null, settleFrom = 0, onChange = () => {};
+  const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 
   function distance(a, b) {
     const r = Math.PI / 180, x = (b.lon - a.lon) * r * Math.cos((a.lat + b.lat) / 2 * r), y = (b.lat - a.lat) * r;
@@ -65,10 +69,21 @@
     return place;
   }
 
+  // Ubin terakhir disimpan di memori, jadi peta untuk titik yang bergeser sedikit tidak perlu diunduh lagi.
+  const tiles = new Map();
+  function loadTile(src) {
+    if (tiles.has(src)) return tiles.get(src);
+    const job = loadImage(src);
+    tiles.set(src, job);
+    job.catch(() => tiles.delete(src));
+    if (tiles.size > 40) tiles.delete(tiles.keys().next().value);
+    return job;
+  }
+
   function loadImage(src) {
     return new Promise((ok, fail) => {
       const img = new Image();
-      const timer = setTimeout(() => fail(new Error('timeout')), 8000);
+      const timer = setTimeout(() => fail(new Error('timeout')), 5000);
       img.crossOrigin = 'anonymous';
       img.referrerPolicy = REFERRER;
       img.onload = () => { clearTimeout(timer); ok(img); };
@@ -88,7 +103,7 @@
     for (let x = Math.floor(px / tile); x * tile < px + size; x++)
       for (let y = Math.floor(py / tile); y * tile < py + size; y++) {
         const url = template.replace('{z}', zoom).replace('{x}', ((x % n) + n) % n).replace('{y}', y).replace('{key}', encodeURIComponent(cfg.satelliteKey));
-        jobs.push(loadImage(url).then(img => ctx.drawImage(img, Math.round(x * tile - px), Math.round(y * tile - py), tile, tile)));
+        jobs.push(loadTile(url).then(img => ctx.drawImage(img, Math.round(x * tile - px), Math.round(y * tile - py), tile, tile)));
       }
     await Promise.all(jobs);
     return canvas;
@@ -99,7 +114,7 @@
       // Citra paling rinci tidak ada di semua tempat, jadi turun sampai dua tingkat.
       for (let zoom = cfg.mapZoom; zoom >= cfg.mapZoom - 2; zoom--) {
         try { return { image: await drawTiles(pos, cfg.satelliteUrl, zoom), credit: cfg.satelliteCredit, satellite: true }; }
-        catch { /* coba tingkat berikutnya */ }
+        catch (e) { if (e.message === 'timeout') break; /* selain itu coba tingkat berikutnya */ }
       }
     }
     return { image: await drawTiles(pos, cfg.tileUrl, cfg.mapZoom), credit: cfg.mapCredit, satellite: false };
@@ -132,39 +147,56 @@
     if (typeof D.requestPermission === 'function') D.requestPermission().catch(() => {});
   }
 
-  function lookup() {
-    if (running) return running;
-    const pos = state.position;
+  const within = (job, ms) => Promise.race([job, sleep(ms).then(() => { throw new Error('timeout'); })]);
+
+  // Mencari alamat dan peta untuk satu titik. Satu pencarian pada satu waktu.
+  async function lookup(pos) {
+    while (running) {
+      const last = await running;
+      if (near(last.at, pos)) return last;   // juga bila gagal: mencoba lagi hanya menahan foto lebih lama
+    }
+    if (fits(pos)) return result();
     lastLookup = Date.now();
     running = (async () => {
       const [place, map] = await Promise.allSettled([
-        fetchPlace(pos),
-        showMap ? fetchMap(pos) : null
+        within(fetchPlace(pos), LOOKUP_LIMIT),
+        showMap ? within(fetchMap(pos), LOOKUP_LIMIT) : null
       ]);
-      state.place = place.value || null;
-      state.placeNote = state.place ? '' : place.status === 'rejected' ? 'Alamat gagal dimuat, periksa internet' : 'Alamat tidak ditemukan';
-      state.map = map.value || null;
-      state.complete = place.status === 'fulfilled' && map.status === 'fulfilled';
-      state.at = pos;
-      running = null;
-      onChange();
+      return {
+        place: place.value || null,
+        placeNote: place.value ? '' : place.status === 'rejected' ? 'Alamat gagal dimuat, periksa internet' : 'Alamat tidak ditemukan',
+        map: map.value || null,
+        complete: place.status === 'fulfilled' && map.status === 'fulfilled',
+        at: pos
+      };
     })();
-    return running;
+    const found = await running;
+    running = null;
+    // Foto lama yang masih diproses tidak boleh mengganti alamat di pratinjau bila pemakai sudah berpindah.
+    if (!state.at || distance(pos, state.position) <= distance(state.at, state.position)) Object.assign(state, found);
+    onChange();
+    return found;
   }
 
-  const outdated = limit => !state.at || !state.complete || distance(state.at, state.position) > limit;
+  const result = () => ({ place: state.place, placeNote: state.placeNote, map: state.map });
+
+  // Hasil di pratinjau cukup dekat untuk dipakai di foto. Pergeseran di bawah ketelitian GPS diabaikan.
+  const near = (at, pos) => distance(at, pos) <= Math.min(Math.max(MOVED_PHOTO, pos.accuracy), MOVED);
+  const fits = pos => state.complete && near(state.at, pos);
 
   const fromBrowser = p => accept({ lat: p.coords.latitude, lon: p.coords.longitude, accuracy: p.coords.accuracy, time: p.timestamp });
 
   function accept(next) {
     const now = state.position;
     state.error = '';
+    state.denied = false;
+    if (!settleFrom) settleFrom = Date.now();
     // Titik yang jauh lebih kasar tidak menggantikan titik bagus yang masih baru.
     if (now && next.time - now.time < 10000 && next.accuracy > now.accuracy * 1.5 && distance(now, next) < next.accuracy) return onChange();
     state.position = next;
-    if (outdated(MOVED) && Date.now() - lastLookup > MIN_INTERVAL) {
+    if (!running && (!state.complete || distance(state.at, next) > MOVED) && Date.now() - lastLookup > MIN_INTERVAL) {
       if (!state.at) state.placeNote = 'Mencari alamat';
-      lookup();
+      lookup(next);
     }
     onChange();
   }
@@ -173,6 +205,7 @@
   window.geotagLocation = (lat, lon, accuracy, age) => accept({ lat, lon, accuracy, time: Date.now() - age });
   window.geotagLocationFailed = reason => {
     if (reason === 'unavailable') { window.GeoLocation.useBrowser = true; return window.GeoLocation.start(onChange); }
+    state.denied = true;
     state.error = reason === 'approximate'
       ? 'Lokasi akurat belum diizinkan. Di Pengaturan ponsel, bagian Aplikasi, Sanwa GeoTag, Izin, Lokasi, nyalakan "Gunakan lokasi akurat".'
       : 'Izin lokasi ditolak. Izinkan lokasi di Pengaturan ponsel, bagian Aplikasi, lalu kembali ke sini.';
@@ -193,7 +226,8 @@
       if (watchId !== null) navigator.geolocation.clearWatch(watchId);
       if (!navigator.geolocation) { state.error = 'Ponsel ini tidak mendukung lokasi.'; return onChange(); }
       watchId = navigator.geolocation.watchPosition(fromBrowser, err => {
-        state.error = err.code === 1
+        state.denied = err.code === 1;
+        state.error = state.denied
           ? inApp
             ? 'Izin lokasi ditolak. Izinkan lokasi di Pengaturan ponsel, bagian Aplikasi, lalu kembali ke sini.'
             : 'Izin lokasi ditolak. Buka pengaturan situs di browser, izinkan lokasi, lalu muat ulang.'
@@ -201,23 +235,24 @@
         onChange();
       }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
     },
-    // Dipanggil saat foto diambil: segarkan posisi yang lama, lalu tunggu alamat dan peta untuk posisi itu.
-    async prepare() {
-      const deadline = Date.now() + WAIT_ACCURACY;
-      while (state.position.accuracy > GOOD_ACCURACY && Date.now() < deadline) await new Promise(ok => setTimeout(ok, 250));
-      if (!inApp && Date.now() - state.position.time > 30000) {
-        await new Promise(done => navigator.geolocation.getCurrentPosition(p => { fromBrowser(p); done(); }, done,
-          { enableHighAccuracy: true, maximumAge: 10000, timeout: 6000 }));
+    // GPS berhenti saat aplikasi di latar belakang, jadi perlu waktu lagi untuk mengunci titik.
+    resume() { settleFrom = 0; },
+    // Dipanggil tepat saat tombol foto ditekan. Biasanya titiknya sudah bagus dan langsung dipakai.
+    async capture() {
+      const takenAt = Date.now();
+      let best = state.position;
+      const old = p => takenAt - p.time > STALE;
+      const deadline = old(best) ? takenAt + WAIT_FRESH : (settleFrom || takenAt) + SETTLE;
+      if (old(best) && (!inApp || this.useBrowser)) navigator.geolocation.getCurrentPosition(fromBrowser, () => {},
+        { enableHighAccuracy: true, maximumAge: 10000, timeout: WAIT_FRESH });
+      state.waiting++;
+      while ((old(best) || best.accuracy > GOOD_ACCURACY) && Date.now() < deadline) {
+        await sleep(150);
+        const now = state.position;
+        if (old(best) || now.accuracy < best.accuracy) best = now;
       }
-      if (running) await running;
-      if (outdated(MOVED_PHOTO)) await lookup();
-      const moved = distance(state.at, state.position) > MOVED;
-      return {
-        position: state.position,
-        place: moved ? null : state.place,
-        placeNote: moved ? 'Alamat tidak tersedia' : state.placeNote,
-        map: moved ? null : state.map
-      };
+      state.waiting--;
+      return { position: best, ...(fits(best) ? result() : await lookup(best)) };
     }
   };
 })();

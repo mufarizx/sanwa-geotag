@@ -20,10 +20,13 @@
       <img src="icon-192.png" alt="" width="72" height="72">
       <h1 id="start-title">Sanwa GeoTag</h1>
       <p id="start-info">Foto yang Anda ambil akan memuat koordinat, alamat, waktu, dan peta lokasi.</p>
-      <p>Ponsel akan meminta izin kamera dan lokasi. Pilih <b>Izinkan</b> untuk keduanya.</p>
+      <p>Izinkan lokasi dan kamera untuk mulai.</p>
       <p id="start-error" class="error" role="alert" hidden></p>
     </div>
-    <button id="btn-start" class="primary">Buka kamera</button>
+    <div class="permits">
+      <button id="btn-location" class="primary">Izinkan lokasi</button>
+      <button id="btn-camera" class="primary">Izinkan kamera</button>
+    </div>
     <p id="start-privacy" class="fine">Foto tidak diunggah. Koordinat dikirim ke OpenStreetMap untuk mencari alamat dan peta.</p>
   </section>
 
@@ -33,27 +36,31 @@
       <div class="stage" id="stage">
         <video id="video" playsinline muted autoplay></video>
         <canvas id="overlay" aria-hidden="true"></canvas>
+        <div id="blink" class="blink"></div>
       </div>
       <div id="cam-error" class="cam-error" hidden>
         <p id="cam-error-text"></p>
-        <button id="btn-retry" class="secondary">Coba lagi</button>
+        <button id="btn-retry" class="primary">Coba lagi</button>
+        <button id="btn-native" class="secondary">Kamera ponsel</button>
       </div>
     </div>
     <div class="controls">
-      <button id="btn-native" class="side">Kamera ponsel</button>
+      <button id="btn-last" class="round last" aria-label="Lihat foto terakhir" disabled><img id="last" alt="" hidden></button>
       <button id="btn-shutter" class="shutter" aria-label="Ambil foto" disabled></button>
-      <button id="btn-flip" class="side">Balik kamera</button>
+      <button id="btn-flip" class="round" aria-label="Ganti kamera depan atau belakang">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11a7 7 0 0 1 12.2-3.6L19 9.2M19 5v4.2h-4.2M19 13a7 7 0 0 1-12.2 3.6L5 14.8M5 19v-4.2h4.2"/></svg>
+      </button>
     </div>
     <input id="native-input" type="file" accept="image/*" capture="environment" hidden>
   </section>
 
-  <section class="view review" aria-label="Hasil foto">
+  <!-- Hanya versi web: browser tidak bisa membuka Galeri ponsel. -->
+  <section class="view review" aria-label="Foto terakhir">
     <p id="review-status" class="status" role="status"></p>
     <div class="viewport"><img id="result" alt="Foto dengan keterangan lokasi"></div>
     <div class="actions">
-      <button id="btn-share" class="primary">Bagikan</button>
       <button id="btn-save" class="primary">Simpan foto</button>
-      <button id="btn-again" class="secondary">Foto lagi</button>
+      <button id="btn-close" class="secondary">Kembali ke kamera</button>
     </div>
   </section>
 
