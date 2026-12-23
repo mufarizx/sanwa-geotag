@@ -1,7 +1,7 @@
 // Aplikasi tetap terbuka tanpa internet. Versi terbaru dari server selalu didahulukan,
 // jadi perubahan config.js atau logo.png langsung berlaku saat ponsel online.
-const CACHE = 'geotag-v1';
-const FILES = ['./', 'index.html', 'style.css', 'config.js', 'exif.js', 'stamp.js', 'location.js', 'app.js', 'logo.png', 'icon-192.png', 'icon-512.png', 'manifest.webmanifest'];
+const CACHE = 'geotag-v2';
+const FILES = ['./', 'index.html', 'style.css', 'kunci.js', 'config.js', 'exif.js', 'stamp.js', 'location.js', 'app.js', 'logo.png', 'icon-192.png', 'icon-512.png', 'manifest.webmanifest'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));

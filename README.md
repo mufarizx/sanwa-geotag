@@ -1,6 +1,6 @@
 # Sanwa GeoTag
 
-Kamera yang menempelkan logo, alamat, koordinat, dan waktu pada foto. Versi web juga menampilkan peta lokasi. Tanpa login. Foto tidak diunggah ke mana pun.
+Kamera yang menempelkan logo, alamat, koordinat, waktu, dan peta lokasi pada foto. Tanpa login. Foto tidak diunggah ke mana pun.
 
 ## Memasang di Android
 
@@ -10,19 +10,23 @@ Kamera yang menempelkan logo, alamat, koordinat, dan waktu pada foto. Versi web 
 
 Berkas .apk tidak bisa dipasang di iPhone. Untuk iPhone, unggah isi folder `web/` ke hosting https, lalu buka alamatnya di Safari.
 
-## Mengaktifkan citra satelit
+## Citra satelit
 
-Peta tampil di versi web, dan di .apk hanya bila `appAddressSource` di `web/config.js` diisi `osm`. Selama kunci belum diisi, petanya peta jalan OpenStreetMap. Untuk citra satelit Esri:
+Kotak peta di foto memakai citra satelit Esri bila kuncinya terisi. Tanpa kunci, atau bila Esri gagal dihubungi, dipakai peta jalan OpenStreetMap.
 
-1. Buat akun [ArcGIS Location Platform](https://location.arcgis.com/) dan buat kunci API dengan izin basemap.
-2. Isi `satelliteKey` di `web/config.js`.
-3. Bangun ulang .apk dan pasang versi barunya.
+1. Di [location.arcgis.com](https://location.arcgis.com/), buka My portal > Content > My content > New item > Developer credentials > API key credentials.
+2. Pilih Public application dan No item access. Pada Privileges, centang hanya Basemap styles service dan Static basemap tiles.
+3. Isi tanggal kedaluwarsa, paling lama satu tahun. Kosongkan Referrers, karena aplikasi Android tidak mengirimnya.
+4. Tempel kuncinya di `web/kunci.js`, lalu bangun ulang .apk.
 
-Esri [membolehkan](https://doc.esri.com/en/arcgis-online/latest/reference/static-maps.html) cuplikan peta untuk keperluan internal perusahaan asalkan atribusinya tetap tampil. Kunci ini ikut di dalam .apk, jadi jaga agar repository tetap privat.
+Setelah kunci kedaluwarsa, foto kembali memakai peta jalan sampai .apk dengan kunci baru dipasang.
+
+Esri [membolehkan](https://doc.esri.com/en/arcgis-online/latest/reference/static-maps.html) cuplikan peta untuk keperluan internal perusahaan asalkan atribusinya tetap tampil. Kunci ini ada di repository dan di dalam .apk, jadi jaga agar repository tetap privat.
 
 ## Isi repository
 
 - `web/`: tampilan dan logika aplikasi. Dipakai langsung oleh .apk dan oleh versi web.
+- `web/kunci.js`: kunci API Esri.
 - `web/config.js`: penyedia alamat dan peta, serta awalan nama berkas foto.
 - `web/logo.png`: logo pada foto.
 - `android/`: pembungkus Android (kamera, izin lokasi, Galeri, bagikan).
@@ -41,8 +45,7 @@ Untuk menandatangani, taruh `keystore.properties` dan `sanwa-geotag.jks` di fold
 
 ## Batasan
 
-- Alamat di .apk berasal dari Google lewat Android. Bila gagal, dipakai alamat OpenStreetMap. Sumbernya ditulis di foto.
-- Alamat dan peta di versi web berasal dari OpenStreetMap. Layanan alamatnya dibatasi 1 permintaan per detik untuk seluruh pemakai, dan aksesnya bisa dicabut sewaktu-waktu. Baca aturan [alamat](https://operations.osmfoundation.org/policies/nominatim/) dan [peta](https://operations.osmfoundation.org/policies/tiles/).
+- Alamat dan peta jalan berasal dari OpenStreetMap. Alamat Google tersedia lewat `appAddressSource` di `web/config.js`, tetapi peta lalu tidak ditampilkan. Layanan alamatnya dibatasi 1 permintaan per detik untuk seluruh pemakai, dan aksesnya bisa dicabut sewaktu-waktu. Baca aturan [alamat](https://operations.osmfoundation.org/policies/nominatim/) dan [peta](https://operations.osmfoundation.org/policies/tiles/).
 - Titik lokasi di .apk berasal dari layanan lokasi Google di ponsel. Foto menunggu akurasi 20 m paling lama 8 detik; bila belum tercapai, akurasinya ditulis di foto.
 - Alamat dari Google tidak boleh dipasang bersama peta selain Google ([aturan](https://cloud.google.com/maps-platform/terms/maps-service-terms)).
 - Arah kamera di peta mengikuti kompas ponsel dan bisa meleset di dekat logam. Foto lewat tombol "Kamera ponsel" tidak memuat arah.
