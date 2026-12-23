@@ -23,7 +23,7 @@ window.GEOTAG_CONFIG = {
   // Kunci diisi di web/kunci.js.
   satelliteKey: ((window.GEOTAG_KEYS || {}).satellite || '').trim(),
   satelliteUrl: 'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false&token={key}',
-  satelliteCredit: 'Powered by Esri | Esri, Vantor, Earthstar Geographics',
+  satelliteCredit: 'Powered by Esri | Esri, Vantor, Earthstar Geographics, GIS User Community',
 
   // Peta jalan. Aturan: https://operations.osmfoundation.org/policies/tiles/
   // Isi false untuk mematikan cuplikan peta.

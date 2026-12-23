@@ -123,12 +123,12 @@
     }
     drawPin(ctx, cx, cy, 2.2 * u);
     // Atribusi wajib menurut aturan penyedia peta.
-    ctx.font = `400 ${1.7 * u}px ${FONT}`;
-    const lines = wrap(ctx, info.map.credit, size - 1.4 * u, 3), band = (lines.length * 2.05 + .6) * u;
+    ctx.font = `400 ${1.5 * u}px ${FONT}`;
+    const lines = wrap(ctx, info.map.credit, size - 1.4 * u, 4), band = (lines.length * 1.8 + .6) * u;
     ctx.fillStyle = info.map.satellite ? 'rgba(0,0,0,.55)' : 'rgba(255,255,255,.88)';
     ctx.fillRect(x, y + size - band, size, band);
     ctx.fillStyle = info.map.satellite ? '#fff' : '#1b1f22';
-    lines.forEach((t, i) => ctx.fillText(t, x + .7 * u, y + size - band + (.45 + i * 2.05) * u));
+    lines.forEach((t, i) => ctx.fillText(t, x + .7 * u, y + size - band + (.45 + i * 1.8) * u));
     ctx.restore();
   }
 
