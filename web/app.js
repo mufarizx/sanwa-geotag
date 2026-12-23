@@ -181,11 +181,15 @@
     showLast(thumbnail(canvas));
     refresh();
     try {
-      const info = await located;
+      const info = await located, ready = Date.now();
       const file = await (encoding = encoding.catch(() => {}).then(() => encode(canvas, info, heading, takenAt, name)));
       const missing = [!info.place && 'alamat', geo.showMap && !info.map && 'peta'].filter(Boolean);
       const note = missing.length ? `, tanpa ${missing.join(' dan ')}` : '';
-      if (await save(file)) notice(`Foto tersimpan di ${android ? 'Galeri' : 'folder Unduhan'}${note}`);
+      const encoded = Date.now(), saved = await save(file), done = Date.now();
+      const sec = ms => (ms / 1000).toFixed(1).replace('.', ',');
+      // Rincian hanya tampil bila lambat, supaya penyebabnya terlihat dari tangkapan layar.
+      const slow = done - takenAt > 3000 ? ` (lokasi ${sec(ready - takenAt)} d, olah ${sec(encoded - ready)} d, tulis ${sec(done - encoded)} d)` : '';
+      if (saved) notice(`Foto tersimpan di ${android ? 'Galeri' : 'folder Unduhan'}${note}${slow}`);
       else {
         unsaved.push(file);
         if (android) notice('Foto gagal disimpan. Periksa ruang penyimpanan, lalu ketuk foto di kiri bawah.', true, 8000);
@@ -200,11 +204,38 @@
     refresh();
   }
 
+  // Jangan memakai canvas.toBlob: di Android, Chrome menunda pekerjaannya sampai halaman menganggur, paling lama 4 + 9 detik,
+  // dan dengan kamera menyala halaman tidak pernah menganggur. Di worker pekerjaan yang sama langsung dijalankan.
+  let jpegWorker = null;
+  async function toJpeg(canvas) {
+    if (window.OffscreenCanvas && window.createImageBitmap) {
+      try {
+        const bitmap = await createImageBitmap(canvas);
+        jpegWorker = jpegWorker || new Worker(URL.createObjectURL(new Blob([`onmessage = async e => {
+          try {
+            const c = new OffscreenCanvas(e.data.width, e.data.height);
+            c.getContext('2d').drawImage(e.data, 0, 0);
+            e.data.close();
+            postMessage(await c.convertToBlob({ type: 'image/jpeg', quality: .92 }));
+          } catch (err) { postMessage(null); }
+        }`], { type: 'text/javascript' })));
+        const blob = await new Promise((ok, fail) => {
+          jpegWorker.onmessage = e => ok(e.data);
+          jpegWorker.onerror = fail;
+          jpegWorker.postMessage(bitmap, [bitmap]);
+        });
+        if (blob && blob.type === 'image/jpeg') return blob;
+      } catch (e) { console.warn('Worker foto gagal', e); }
+    }
+    const url = canvas.toDataURL('image/jpeg', .92);   // ponsel lama: layar berhenti sebentar, tetapi tetap cepat
+    if (!url.startsWith('data:image/jpeg')) throw new Error('toDataURL');
+    return (await fetch(url)).blob();
+  }
+
   async function encode(canvas, info, heading, takenAt, name) {
     GeoStamp.draw(canvas.getContext('2d'), canvas.width, canvas.height, { ...info, heading, logo, time: takenAt });
-    const raw = await new Promise(ok => canvas.toBlob(ok, 'image/jpeg', .92));
+    const raw = await toJpeg(canvas);
     canvas.width = canvas.height = 0;   // memori dilepas sekarang, tidak menunggu browser
-    if (!raw) throw new Error('toBlob');
     const p = info.position;
     const blob = await GeoExif.addTo(raw, { lat: p.lat, lon: p.lon, accuracy: p.accuracy, heading, fixTime: p.time, takenAt });
     return lastFile = new File([blob], name, { type: 'image/jpeg' });
