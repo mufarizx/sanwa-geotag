@@ -4,7 +4,7 @@ Kamera yang menempelkan logo, alamat, koordinat, waktu, dan peta lokasi pada fot
 
 ## Memasang di Android
 
-1. Unduh [`rilis/sanwa-geotag-1.4.apk`](rilis/sanwa-geotag-1.4.apk) ke ponsel (Android 8.0 ke atas).
+1. Unduh berkas .apk dari [halaman Releases](https://github.com/mufarizx/sanwa-geotag/releases/latest) ke ponsel (Android 8.0 ke atas).
 2. Buka berkasnya, lalu izinkan pemasangan dari sumber ini bila diminta.
 3. Buka aplikasi, izinkan kamera serta lokasi, dan pilih lokasi "Akurat" (Precise). Setiap foto langsung tersimpan di Galeri, album "Sanwa GeoTag".
 
@@ -29,7 +29,7 @@ Esri [membolehkan](https://doc.esri.com/en/arcgis-online/latest/reference/static
 - `web/kunci.js`: kunci API Esri.
 - `web/config.js`: penyedia alamat dan peta, serta awalan nama berkas foto.
 - `web/logo.png`: logo pada foto.
-- `rilis/`: berkas .apk siap pasang.
+- `rilis/`: berkas .apk siap pasang dan catatannya (`catatan-<versi>.md`). Versi baru di folder ini otomatis terbit di halaman Releases.
 - `android/`: pembungkus Android (kamera, izin lokasi, Galeri, bagikan).
 
 ## Membangun .apk

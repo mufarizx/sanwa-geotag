@@ -1,0 +1,33 @@
+# Menerbitkan .apk di folder rilis/ ke halaman Releases setiap ada versi baru.
+name: Terbitkan rilis
+
+on:
+  push:
+    branches: [main]
+    paths: ['rilis/**']
+
+permissions:
+  contents: write
+
+concurrency: rilis
+
+jobs:
+  terbitkan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Buat Release untuk versi yang belum terbit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for apk in rilis/sanwa-geotag-*.apk; do
+            versi=$(basename "$apk" .apk); versi=${versi#sanwa-geotag-}
+            if gh release view "v$versi" >/dev/null 2>&1; then
+              echo "v$versi sudah terbit"
+              continue
+            fi
+            catatan="rilis/catatan-$versi.md"
+            [ -f "$catatan" ] || echo "Sanwa GeoTag $versi" > "$catatan"
+            gh release create "v$versi" "$apk" --target "$GITHUB_SHA" --title "Sanwa GeoTag $versi" --notes-file "$catatan"
+          done
